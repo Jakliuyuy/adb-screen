@@ -19,6 +19,11 @@ interface TitlebarProps {
   theme: ThemeMode;
   scrcpyVersion: string;
   activeSessionCount: number;
+  primaryTelemetry?: {
+    rttMs: number | null;
+    fps: number | null;
+    estimatedEndToEndMs: number | null;
+  } | null;
   isMaximized: boolean;
   onCycleTheme: () => void;
   onToggleLang: () => void;
@@ -33,6 +38,7 @@ export function Titlebar({
   theme,
   scrcpyVersion,
   activeSessionCount,
+  primaryTelemetry,
   isMaximized,
   onCycleTheme,
   onToggleLang,
@@ -60,6 +66,27 @@ export function Titlebar({
       : theme === 'dark'
         ? t(lang, 'themeDark')
         : t(lang, 'themeSystem');
+
+  const dotTone =
+    activeSessionCount === 0
+      ? 'muted'
+      : primaryTelemetry?.rttMs != null
+        ? primaryTelemetry.rttMs < 20
+          ? 'green'
+          : primaryTelemetry.rttMs <= 50
+            ? 'orange'
+            : 'red'
+        : 'green';
+
+  const pillMetrics: string[] = [];
+  if (activeSessionCount > 0 && primaryTelemetry) {
+    if (primaryTelemetry.rttMs != null) {
+      pillMetrics.push(`${Math.round(primaryTelemetry.rttMs)} ms`);
+    }
+    if (primaryTelemetry.fps != null) {
+      pillMetrics.push(`${Math.round(primaryTelemetry.fps)} fps`);
+    }
+  }
 
   return (
     <header className="app-titlebar glass glass-text" data-refract="0.85" data-refract-bezel="10">
@@ -90,13 +117,12 @@ export function Titlebar({
           className="session-pill tnum"
           onClick={onJumpToSessions}
         >
-          <span
-            className={`status-dot ${activeSessionCount > 0 ? 'green' : 'muted'}`}
-          />
+          <span className={`status-dot ${dotTone}`} />
           <span>
             {activeSessionCount > 0
               ? t(lang, 'sessionsActive', { count: activeSessionCount })
               : t(lang, 'noSessionsActive')}
+            {pillMetrics.length > 0 ? ` · ${pillMetrics.join(' · ')}` : ''}
           </span>
         </button>
         {previewMode && (

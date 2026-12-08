@@ -325,6 +325,10 @@ pub fn build_scrcpy_command_args(
         if options.no_video_playback {
             args.push("--no-video-playback".to_string());
         }
+        // scrcpy v5.0.1: "--print-fps has no effect without video playback"
+        if options.print_fps && !options.no_video_playback {
+            args.push("--print-fps".to_string());
+        }
     }
 
     // 4. Audio flags
@@ -761,6 +765,36 @@ mod tests {
         assert!(!built.args.iter().any(|a| a.starts_with("--audio-bit-rate=")));
         assert!(built.args.contains(&"--no-video-playback".to_string()));
         assert!(!built.args.iter().any(|a| a.starts_with("--hwdec=")));
+        assert!(!built.args.contains(&"--print-fps".to_string()));
+    }
+
+    #[test]
+    fn print_fps_emitted_only_with_video_playback() {
+        let default_opts = ScrcpyOptions::default();
+        let built =
+            build_scrcpy_command_args(None, &default_opts, "", None, false, None, None).unwrap();
+        assert!(built.args.contains(&"--print-fps".to_string()));
+
+        let disabled_fps = ScrcpyOptions {
+            print_fps: false,
+            ..Default::default()
+        };
+        let built2 =
+            build_scrcpy_command_args(None, &disabled_fps, "", None, false, None, None).unwrap();
+        assert!(!built2.args.contains(&"--print-fps".to_string()));
+
+        let no_video = ScrcpyOptions {
+            video_enabled: false,
+            print_fps: true,
+            ..Default::default()
+        };
+        let built3 =
+            build_scrcpy_command_args(None, &no_video, "", None, false, None, None).unwrap();
+        assert!(!built3.args.contains(&"--print-fps".to_string()));
+
+        let otg =
+            build_scrcpy_command_args(None, &default_opts, "", None, true, None, None).unwrap();
+        assert!(!otg.args.contains(&"--print-fps".to_string()));
     }
 
     #[test]

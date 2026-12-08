@@ -422,6 +422,18 @@ export function MediaView({
             onChange={(v) => onUpdateOptions({ noDownsizeOnError: v })}
           />
         </OptionRow>
+
+        <OptionRow
+          title={t(lang, 'printFps')}
+          description={t(lang, 'printFpsDesc')}
+        >
+          <AppleSwitch
+            checked={options.printFps}
+            disabled={videoDisabled || options.noVideoPlayback}
+            label={t(lang, 'printFps')}
+            onChange={(v) => onUpdateOptions({ printFps: v })}
+          />
+        </OptionRow>
       </OptionGroup>
 
       {/* Audio Section */}

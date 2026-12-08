@@ -1,6 +1,11 @@
 use adb_screen_core::{normalize_win_path, resolve_storage_paths, AppConfig, StoragePaths};
 use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
+
+static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Resolve Portable vs Installed storage paths for the running application,
 /// stripping any Windows `\\?\` verbatim prefixes.
@@ -51,8 +56,13 @@ pub fn load_config_from_disk(paths: &StoragePaths) -> AppConfig {
     cfg
 }
 
-/// Persist `config.json` safely with parent directory creation and atomic temp-file replacement.
+/// Persist `config.json` safely with serialized disk writes, parent directory creation,
+/// and unique-temp-file atomic replacement so rapid consecutive saves never race on Windows.
 pub fn save_config_to_disk(paths: &StoragePaths, config: &AppConfig) -> Result<(), String> {
+    let _write_guard = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     if let Some(parent) = paths.config_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create config directory {}: {e}", parent.display()))?;
@@ -61,14 +71,22 @@ pub fn save_config_to_disk(paths: &StoragePaths, config: &AppConfig) -> Result<(
     let payload = serde_json::to_string_pretty(config)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
 
-    let tmp_path = paths.config_path.with_extension("json.tmp");
+    let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_name = format!("config.{pid}.{seq}.tmp");
+    let tmp_path = paths.config_path.with_file_name(tmp_name);
     fs::write(&tmp_path, payload.as_bytes())
         .map_err(|e| format!("Failed to write temp config {}: {e}", tmp_path.display()))?;
 
     if fs::rename(&tmp_path, &paths.config_path).is_err() {
-        fs::write(&paths.config_path, payload.as_bytes())
-            .map_err(|e| format!("Failed to write config {}: {e}", paths.config_path.display()))?;
+        let write_res = fs::write(&paths.config_path, payload.as_bytes());
         let _ = fs::remove_file(&tmp_path);
+        write_res.map_err(|e| {
+            format!(
+                "Failed to write config {}: {e}",
+                paths.config_path.display()
+            )
+        })?;
     }
 
     Ok(())

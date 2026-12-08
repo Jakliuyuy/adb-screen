@@ -2,7 +2,7 @@ use crate::paths::strip_verbatim_prefix;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_VERSION: &str = "1.0.1";
+pub const APP_VERSION: &str = "1.0.2";
 pub const SCRCPY_VERSION: &str = "5.0.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -87,8 +87,16 @@ impl AppConfig {
         if self.push_target.trim().is_empty() {
             self.push_target = default_push_target();
         }
+        // Preserve ALL user-customized presets (including edits to built-in presets!),
+        // only adding missing built-in presets by ID.
         if self.presets.is_empty() {
             self.presets = builtin_presets();
+        } else {
+            for builtin in builtin_presets() {
+                if !self.presets.iter().any(|p| p.id == builtin.id) {
+                    self.presets.push(builtin);
+                }
+            }
         }
         if self.active_preset_id.trim().is_empty()
             || !self.presets.iter().any(|p| p.id == self.active_preset_id)
@@ -278,6 +286,8 @@ pub struct ScrcpyOptions {
     pub record_format: String,
     #[serde(default)]
     pub no_video_playback: bool,
+    #[serde(default = "default_true")]
+    pub print_fps: bool,
 
     // Advanced
     #[serde(default)]
@@ -356,6 +366,7 @@ impl Default for ScrcpyOptions {
             record_enabled: false,
             record_format: default_record_format(),
             no_video_playback: false,
+            print_fps: true,
 
             force_adb_forward: false,
             extra_args: String::new(),
@@ -466,6 +477,32 @@ pub struct SessionStatusEvent {
     pub session: SessionInfo,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LatencySnapshot {
+    pub serial: String,
+    pub rtt_ms: Option<f64>,
+    pub tcp_rtt_ms: Option<f64>,
+    pub timestamp: u64,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMetricsEvent {
+    pub session_id: String,
+    pub serial: Option<String>,
+    pub timestamp: u64,
+    pub rtt_ms: Option<f64>,
+    pub tcp_rtt_ms: Option<f64>,
+    pub fps: Option<f64>,
+    pub skipped_frames: Option<u32>,
+    pub video_buffer_ms: u32,
+    pub audio_buffer_ms: u32,
+    pub estimated_end_to_end_ms: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceApp {
@@ -521,7 +558,7 @@ pub fn builtin_presets() -> Vec<Preset> {
         Preset {
             id: "gaming".to_string(),
             name: "高帧游戏 120fps / Gaming".to_string(),
-            description: "120fps H.265 16M + D3D11VA 硬解 + 息屏防休眠低延迟".to_string(),
+            description: "120fps H.265 16M + D3D11VA 硬解 + 防休眠低延迟".to_string(),
             builtin: true,
             options: ScrcpyOptions {
                 max_fps: 120,
@@ -529,7 +566,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 video_codec: "h265".to_string(),
                 hwdec: "d3d11va".to_string(),
                 audio_buffer: 30,
-                turn_screen_off: true,
+                turn_screen_off: false,
                 stay_awake: true,
                 keep_active: true,
                 keyboard_mode: "uhid".to_string(),
@@ -539,14 +576,14 @@ pub fn builtin_presets() -> Vec<Preset> {
         Preset {
             id: "office".to_string(),
             name: "低延迟办公 / Office".to_string(),
-            description: "1600px 60fps + 息屏置顶 + 优先文本输入，适合桌面协同".to_string(),
+            description: "1600px 60fps + 窗口置顶 + 优先文本输入，适合桌面协同".to_string(),
             builtin: true,
             options: ScrcpyOptions {
                 max_size: 1600,
                 max_fps: 60,
                 video_bit_rate: "6M".to_string(),
                 video_codec: "h264".to_string(),
-                turn_screen_off: true,
+                turn_screen_off: false,
                 stay_awake: true,
                 always_on_top: true,
                 prefer_text: true,
@@ -717,5 +754,51 @@ mod tests {
         assert_eq!(opts.mouse_mode, "sdk");
         assert_eq!(opts.gamepad_mode, "disabled");
         assert_eq!(opts.record_format, "mp4");
+        assert!(opts.print_fps);
+    }
+
+    #[test]
+    fn normalize_preserves_user_edits_on_builtin_presets_and_restores_missing() {
+        let mut cfg = AppConfig::default_with_dirs("/rec".into(), "/shot".into());
+        // Simulate user modifying built-in presets and removing one built-in preset
+        if let Some(gaming) = cfg.presets.iter_mut().find(|p| p.id == "gaming") {
+            gaming.options.turn_screen_off = true;
+            gaming.options.max_fps = 90;
+            gaming.options.print_fps = false;
+        }
+        if let Some(balanced) = cfg.presets.iter_mut().find(|p| p.id == "balanced") {
+            balanced.options.turn_screen_off = true;
+        }
+        cfg.presets.retain(|p| p.id != "wifi-lite");
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        let reloaded: AppConfig = serde_json::from_str(&json).unwrap();
+        let normalized = reloaded.normalize("/rec", "/shot");
+
+        let gaming = normalized.presets.iter().find(|p| p.id == "gaming").unwrap();
+        assert!(gaming.options.turn_screen_off);
+        assert_eq!(gaming.options.max_fps, 90);
+        assert!(!gaming.options.print_fps);
+
+        let balanced = normalized
+            .presets
+            .iter()
+            .find(|p| p.id == "balanced")
+            .unwrap();
+        assert!(balanced.options.turn_screen_off);
+
+        // Missing built-in preset was restored without overwriting customized presets
+        assert!(normalized.presets.iter().any(|p| p.id == "wifi-lite"));
+        assert_eq!(normalized.presets.len(), 5);
+    }
+
+    #[test]
+    fn gaming_and_office_builtins_default_turn_screen_off_false() {
+        let presets = builtin_presets();
+        for id in ["balanced", "gaming", "office", "flex-desktop", "wifi-lite"] {
+            let p = presets.iter().find(|p| p.id == id).unwrap();
+            assert!(!p.options.turn_screen_off, "preset {id} should default turn_screen_off=false");
+            assert!(p.options.print_fps, "preset {id} should default print_fps=true");
+        }
     }
 }

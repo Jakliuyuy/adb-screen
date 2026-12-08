@@ -97,6 +97,7 @@ pub fn run() {
             commands::adb_push_file,
             commands::adb_screenshot,
             commands::adb_restart_server,
+            commands::measure_device_latency,
             commands::build_scrcpy_args,
             commands::start_scrcpy_session,
             commands::stop_scrcpy_session,

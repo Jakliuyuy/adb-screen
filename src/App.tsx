@@ -19,9 +19,15 @@ import {
   BUILTIN_PRESETS,
   createDefaultConfig,
   createDefaultOptions,
+  getBuiltinPresetDefaults,
   getPresetDisplayText,
 } from './data/presets';
-import { api, getInitialMockLogs, isTauriRuntime } from './lib/api';
+import {
+  api,
+  getInitialMockLogs,
+  getInitialMockSessionMetrics,
+  isTauriRuntime,
+} from './lib/api';
 import { buildLocalScrcpyArgs, formatCommandPreview } from './lib/argsPreview';
 import { resolveUiLang, t } from './lib/i18n';
 import { initRefraction, scheduleRefractionRefresh } from './styles/refraction';
@@ -30,11 +36,13 @@ import type {
   AppInfo,
   DeviceApp,
   DeviceInfo,
+  LatencySnapshot,
   NavSection,
   Preset,
   ScrcpyOptions,
   SessionInfo,
   SessionLogEvent,
+  SessionMetricsEvent,
   ThemeMode,
   ToastItem,
   TransferRecord,
@@ -48,7 +56,6 @@ function extractFileName(filePath: string): string {
 export function App() {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [config, setConfig] = useState<AppConfig>(() => createDefaultConfig());
-  const [configLoaded, setConfigLoaded] = useState(false);
 
   const [activeSection, setActiveSection] = useState<NavSection>('devices');
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
@@ -56,7 +63,17 @@ export function App() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
 
+  const [deviceLatencies, setDeviceLatencies] = useState<Record<string, LatencySnapshot>>({});
+  const [pingingSerials, setPingingSerials] = useState<Record<string, boolean>>({});
+
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [sessionMetrics, setSessionMetrics] = useState<Record<string, SessionMetricsEvent>>(
+    () => (isTauriRuntime() ? {} : getInitialMockSessionMetrics().latest)
+  );
+  const [sessionMetricHistory, setSessionMetricHistory] = useState<
+    Record<string, number[]>
+  >(() => (isTauriRuntime() ? {} : getInitialMockSessionMetrics().history));
+
   const [logs, setLogs] = useState<SessionLogEvent[]>(() =>
     isTauriRuntime() ? [] : getInitialMockLogs()
   );
@@ -73,6 +90,8 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const saveTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<AppConfig | null>(null);
+  const configLoadedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lang = config.language;
   const uiLang = resolveUiLang(lang);
@@ -88,7 +107,10 @@ export function App() {
     []
   );
 
-  // Active preset & live editable options
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
+  // Single source of truth: active preset & its persisted options live inside config.presets
   const activePreset = useMemo<Preset>(() => {
     return (
       config.presets.find((p) => p.id === config.activePresetId) ??
@@ -97,9 +119,7 @@ export function App() {
     );
   }, [config.presets, config.activePresetId]);
 
-  const [options, setOptions] = useState<ScrcpyOptions>(() =>
-    createDefaultOptions(activePreset.options)
-  );
+  const options = activePreset.options;
 
   const activePresetDisplayName = useMemo(
     () => getPresetDisplayText(activePreset, uiLang).name,
@@ -153,34 +173,153 @@ export function App() {
     scheduleRefractionRefresh();
   }, [toasts.length]);
 
-  // Debounced config persistence
-  const persistConfig = useCallback((next: AppConfig) => {
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      api.saveConfig(next).catch(() => {
-        // ignore save error in background
-      });
-    }, 220);
-  }, []);
+  // Flush any pending config write immediately (never swallow errors)
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const toSave = pendingSaveRef.current;
+    if (!toSave) return;
+    pendingSaveRef.current = null;
+    try {
+      await api.saveConfig(toSave);
+    } catch (err) {
+      pushToast(
+        'error',
+        t(langRef.current, 'toastConfigSaveError', { error: String(err) })
+      );
+    }
+  }, [pushToast]);
+
+  const scheduleSave = useCallback(
+    (next: AppConfig, immediate = false) => {
+      if (!configLoadedRef.current) return;
+      pendingSaveRef.current = next;
+      if (immediate) {
+        void flushPendingSave();
+        return;
+      }
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        void flushPendingSave();
+      }, 80);
+    },
+    [flushPendingSave]
+  );
+
+  // Flush pending config save on unload/hide so switches toggled right before exit are never lost
+  useEffect(() => {
+    const handleFlush = () => {
+      void flushPendingSave();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushPendingSave();
+      }
+    };
+    window.addEventListener('beforeunload', handleFlush);
+    window.addEventListener('pagehide', handleFlush);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', handleFlush);
+      window.removeEventListener('pagehide', handleFlush);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [flushPendingSave]);
 
   const updateConfig = useCallback(
-    (updater: AppConfig | ((prev: AppConfig) => AppConfig)) => {
+    (
+      updater: AppConfig | ((prev: AppConfig) => AppConfig),
+      immediate = false
+    ) => {
       setConfig((prev) => {
         const next = typeof updater === 'function' ? updater(prev) : updater;
-        if (configLoaded) persistConfig(next);
+        scheduleSave(next, immediate);
         return next;
       });
     },
-    [configLoaded, persistConfig]
+    [scheduleSave]
   );
 
-  const updateOptions = useCallback((patch: Partial<ScrcpyOptions>) => {
-    setOptions((prev) => ({ ...prev, ...patch }));
+  // Persist every option change into the active preset inside config.presets
+  const updateOptions = useCallback(
+    (patch: Partial<ScrcpyOptions>) => {
+      updateConfig((prev) => {
+        const hasTarget = prev.presets.some((p) => p.id === prev.activePresetId);
+        const targetId = hasTarget ? prev.activePresetId : prev.presets[0]?.id;
+        return {
+          ...prev,
+          presets: prev.presets.map((p) =>
+            p.id === targetId
+              ? { ...p, options: { ...p.options, ...patch } }
+              : p
+          ),
+        };
+      });
+    },
+    [updateConfig]
+  );
+
+  // Measure single device latency on demand
+  const measureDeviceLatency = useCallback(async (serial: string) => {
+    setPingingSerials((prev) => ({ ...prev, [serial]: true }));
+    try {
+      const snap = await api.measureDeviceLatency(serial);
+      setDeviceLatencies((prev) => ({ ...prev, [serial]: snap }));
+    } catch (err) {
+      setDeviceLatencies((prev) => ({
+        ...prev,
+        [serial]: {
+          serial,
+          rttMs: null,
+          tcpRttMs: null,
+          timestamp: Date.now(),
+          ok: false,
+          error: String(err),
+        },
+      }));
+    } finally {
+      setPingingSerials((prev) => ({ ...prev, [serial]: false }));
+    }
   }, []);
+
+  const measureOnlineDevices = useCallback(
+    (list: DeviceInfo[]) => {
+      const online = list.filter((d) => d.state === 'device').slice(0, 8);
+      online.forEach((d) => {
+        void measureDeviceLatency(d.serial);
+      });
+    },
+    [measureDeviceLatency]
+  );
+
+  // Select a device and load its bound preset if assigned
+  const selectDeviceWithPreset = useCallback(
+    (serial: string | null) => {
+      setSelectedSerial(serial);
+      if (!serial) return;
+      updateConfig((prev) => {
+        const boundId = prev.devices[serial]?.presetId;
+        if (
+          boundId &&
+          boundId !== prev.activePresetId &&
+          prev.presets.some((p) => p.id === boundId)
+        ) {
+          return { ...prev, activePresetId: boundId };
+        }
+        return prev;
+      });
+    },
+    [updateConfig]
+  );
 
   // Load initial app info, config, devices, sessions
   const refreshDevices = useCallback(
-    async (silent = false) => {
+    async (silent = false, measureLatency = !silent) => {
       if (!silent) setRefreshingDevices(true);
       try {
         const list = await api.listDevices();
@@ -190,13 +329,16 @@ export function App() {
           const online = list.find((d) => d.state === 'device');
           return online?.serial ?? list[0]?.serial ?? null;
         });
+        if (measureLatency) {
+          measureOnlineDevices(list);
+        }
       } catch (err) {
         if (!silent) pushToast('error', String(err));
       } finally {
         if (!silent) setRefreshingDevices(false);
       }
     },
-    [pushToast]
+    [pushToast, measureOnlineDevices]
   );
 
   useEffect(() => {
@@ -212,15 +354,10 @@ export function App() {
         if (!active) return;
         setAppInfo(info);
         setConfig(cfg);
-        setConfigLoaded(true);
-        const foundPreset =
-          cfg.presets.find((p) => p.id === cfg.activePresetId) ?? cfg.presets[0];
-        if (foundPreset) {
-          setOptions(createDefaultOptions(foundPreset.options));
-        }
+        configLoadedRef.current = true;
         setSessions(sess);
         setIsMaximized(maxState);
-        await refreshDevices(true);
+        await refreshDevices(true, true);
       } catch (err) {
         pushToast('error', String(err));
       }
@@ -234,7 +371,7 @@ export function App() {
   useEffect(() => {
     if (!autoRefresh) return;
     const id = window.setInterval(() => {
-      refreshDevices(true);
+      refreshDevices(true, false);
     }, 5000);
     return () => window.clearInterval(id);
   }, [autoRefresh, refreshDevices]);
@@ -357,6 +494,7 @@ export function App() {
 
       setStartingSession(true);
       try {
+        await flushPendingSave();
         const session = await api.startScrcpySession({
           serial: dev?.serial ?? null,
           deviceLabel: label,
@@ -385,10 +523,11 @@ export function App() {
       appInfo?.defaultRecordDir,
       lang,
       pushToast,
+      flushPendingSave,
     ]
   );
 
-  // Subscribe to Tauri events (session-log, session-status, tray-quick-mirror, drag-drop)
+  // Subscribe to Tauri events (session-log, session-status, session-metrics, tray-quick-mirror, drag-drop)
   const launchRef = useRef(launchSession);
   launchRef.current = launchSession;
   const transferRef = useRef(handleFilesTransfer);
@@ -414,10 +553,36 @@ export function App() {
           );
         });
       });
-      const u3 = await api.onTrayQuickMirror(() => {
+      const u3 = await api.onSessionMetrics((ev) => {
+        setSessionMetrics((prev) => ({ ...prev, [ev.sessionId]: ev }));
+        const sample = ev.estimatedEndToEndMs ?? ev.rttMs;
+        if (sample != null && Number.isFinite(sample)) {
+          setSessionMetricHistory((prev) => {
+            const arr = prev[ev.sessionId] ?? [];
+            return {
+              ...prev,
+              [ev.sessionId]: [...arr.slice(-23), sample],
+            };
+          });
+        }
+        if (ev.serial && ev.rttMs != null) {
+          setDeviceLatencies((prev) => ({
+            ...prev,
+            [ev.serial as string]: {
+              serial: ev.serial as string,
+              rttMs: ev.rttMs,
+              tcpRttMs: ev.tcpRttMs,
+              timestamp: ev.timestamp,
+              ok: true,
+              error: null,
+            },
+          }));
+        }
+      });
+      const u4 = await api.onTrayQuickMirror(() => {
         launchRef.current({});
       });
-      const u4 = await api.onDragDrop({
+      const u5 = await api.onDragDrop({
         onEnter: () => setIsDraggingFiles(true),
         onLeave: () => setIsDraggingFiles(false),
         onDrop: (paths) => transferRef.current(paths),
@@ -428,8 +593,9 @@ export function App() {
         u2();
         u3();
         u4();
+        u5();
       } else {
-        unlisteners.push(u1, u2, u3, u4);
+        unlisteners.push(u1, u2, u3, u4, u5);
       }
     })();
 
@@ -452,17 +618,35 @@ export function App() {
     [config.devices, config.presets, options]
   );
 
-  // Preset management handlers
+  // Preset management handlers (all persist immediately)
   const handleSelectPreset = useCallback(
     (presetId: string) => {
       const preset = config.presets.find((p) => p.id === presetId);
       if (!preset) return;
-      setOptions(createDefaultOptions(preset.options));
-      updateConfig((prev) => ({ ...prev, activePresetId: presetId }));
+      updateConfig((prev) => ({ ...prev, activePresetId: presetId }), true);
       const { name } = getPresetDisplayText(preset, uiLang);
       pushToast('info', t(lang, 'toastPresetApplied', { name }));
     },
     [config.presets, updateConfig, uiLang, lang, pushToast]
+  );
+
+  const handleResetBuiltinPreset = useCallback(
+    (presetId: string) => {
+      const defaults = getBuiltinPresetDefaults(presetId);
+      if (!defaults) return;
+      updateConfig(
+        (prev) => ({
+          ...prev,
+          presets: prev.presets.map((p) =>
+            p.id === presetId ? { ...p, options: { ...defaults.options } } : p
+          ),
+        }),
+        true
+      );
+      const { name } = getPresetDisplayText(defaults, uiLang);
+      pushToast('success', t(lang, 'toastPresetReset', { name }));
+    },
+    [updateConfig, uiLang, lang, pushToast]
   );
 
   const handleCreatePreset = useCallback(
@@ -475,12 +659,14 @@ export function App() {
         builtin: false,
         options: fromCurrent ? { ...options } : createDefaultOptions(),
       };
-      updateConfig((prev) => ({
-        ...prev,
-        activePresetId: id,
-        presets: [...prev.presets, newPreset],
-      }));
-      if (!fromCurrent) setOptions(createDefaultOptions());
+      updateConfig(
+        (prev) => ({
+          ...prev,
+          activePresetId: id,
+          presets: [...prev.presets, newPreset],
+        }),
+        true
+      );
       pushToast('success', t(lang, 'toastPresetSaved', { name }));
     },
     [options, updateConfig, lang, pushToast]
@@ -490,12 +676,15 @@ export function App() {
     (id: string) => {
       const target = config.presets.find((p) => p.id === id);
       if (!target || target.builtin) return;
-      updateConfig((prev) => ({
-        ...prev,
-        presets: prev.presets.map((p) =>
-          p.id === id ? { ...p, options: { ...options } } : p
-        ),
-      }));
+      updateConfig(
+        (prev) => ({
+          ...prev,
+          presets: prev.presets.map((p) =>
+            p.id === id ? { ...p, options: { ...options } } : p
+          ),
+        }),
+        true
+      );
       pushToast('success', t(lang, 'toastPresetSaved', { name: target.name }));
     },
     [config.presets, options, updateConfig, lang, pushToast]
@@ -514,10 +703,13 @@ export function App() {
         builtin: false,
         options: { ...source.options },
       };
-      updateConfig((prev) => ({
-        ...prev,
-        presets: [...prev.presets, copy],
-      }));
+      updateConfig(
+        (prev) => ({
+          ...prev,
+          presets: [...prev.presets, copy],
+        }),
+        true
+      );
       pushToast('success', t(lang, 'toastPresetSaved', { name: copyName }));
     },
     [config.presets, updateConfig, lang, pushToast]
@@ -525,12 +717,15 @@ export function App() {
 
   const handleRenamePreset = useCallback(
     (id: string, name: string, description: string) => {
-      updateConfig((prev) => ({
-        ...prev,
-        presets: prev.presets.map((p) =>
-          p.id === id && !p.builtin ? { ...p, name, description } : p
-        ),
-      }));
+      updateConfig(
+        (prev) => ({
+          ...prev,
+          presets: prev.presets.map((p) =>
+            p.id === id && !p.builtin ? { ...p, name, description } : p
+          ),
+        }),
+        true
+      );
       pushToast('success', t(lang, 'toastPresetSaved', { name }));
     },
     [updateConfig, lang, pushToast]
@@ -538,40 +733,60 @@ export function App() {
 
   const handleDeletePreset = useCallback(
     (id: string) => {
-      updateConfig((prev) => {
-        const remaining = prev.presets.filter((p) => p.id !== id || p.builtin);
-        const nextActive =
-          prev.activePresetId === id
-            ? remaining[0]?.id ?? 'balanced'
-            : prev.activePresetId;
-        return {
-          ...prev,
-          activePresetId: nextActive,
-          presets: remaining,
-        };
-      });
+      updateConfig(
+        (prev) => {
+          const remaining = prev.presets.filter((p) => p.id !== id || p.builtin);
+          const nextActive =
+            prev.activePresetId === id
+              ? remaining[0]?.id ?? 'balanced'
+              : prev.activePresetId;
+          return {
+            ...prev,
+            activePresetId: nextActive,
+            presets: remaining,
+          };
+        },
+        true
+      );
       pushToast('info', t(lang, 'toastPresetDeleted'));
     },
     [updateConfig, lang, pushToast]
   );
 
-  const runningSessionCount = useMemo(
-    () => sessions.filter((s) => s.status === 'running').length,
+  const runningSessions = useMemo(
+    () => sessions.filter((s) => s.status === 'running'),
     [sessions]
   );
+
+  const primaryTelemetry = useMemo(() => {
+    for (const s of runningSessions) {
+      const m = sessionMetrics[s.id];
+      if (m && (m.rttMs != null || m.fps != null)) {
+        return {
+          rttMs: m.rttMs,
+          fps: m.fps,
+          estimatedEndToEndMs: m.estimatedEndToEndMs,
+        };
+      }
+    }
+    return null;
+  }, [runningSessions, sessionMetrics]);
 
   const handleCycleTheme = () => {
     const order: ThemeMode[] = ['system', 'light', 'dark'];
     const idx = order.indexOf(config.theme);
     const next = order[(idx + 1) % order.length];
-    updateConfig((prev) => ({ ...prev, theme: next }));
+    updateConfig((prev) => ({ ...prev, theme: next }), true);
   };
 
   const handleToggleLang = () => {
-    updateConfig((prev) => ({
-      ...prev,
-      language: resolveUiLang(prev.language) === 'zh' ? 'en-US' : 'zh-CN',
-    }));
+    updateConfig(
+      (prev) => ({
+        ...prev,
+        language: resolveUiLang(prev.language) === 'zh' ? 'en-US' : 'zh-CN',
+      }),
+      true
+    );
   };
 
   return (
@@ -580,7 +795,8 @@ export function App() {
         lang={lang}
         theme={config.theme}
         scrcpyVersion={appInfo?.scrcpyVersion ?? '5.0.1'}
-        activeSessionCount={runningSessionCount}
+        activeSessionCount={runningSessions.length}
+        primaryTelemetry={primaryTelemetry}
         isMaximized={isMaximized}
         onCycleTheme={handleCycleTheme}
         onToggleLang={handleToggleLang}
@@ -590,7 +806,10 @@ export function App() {
           const max = await api.windowToggleMaximize();
           setIsMaximized(max);
         }}
-        onClose={() => api.windowClose()}
+        onClose={async () => {
+          await flushPendingSave();
+          await api.windowClose();
+        }}
       />
 
       <div className="app-workspace">
@@ -599,7 +818,7 @@ export function App() {
           activeSection={activeSection}
           onSelectSection={setActiveSection}
           deviceCount={devices.length}
-          runningSessionCount={runningSessionCount}
+          runningSessionCount={runningSessions.length}
           targetDeviceLabel={targetDeviceLabel}
           activePresetName={activePresetDisplayName}
         />
@@ -613,64 +832,87 @@ export function App() {
                 lang={lang}
                 devices={devices}
                 deviceMemories={config.devices}
+                deviceLatencies={deviceLatencies}
+                pingingSerials={pingingSerials}
                 presets={config.presets}
                 wifiHistory={config.wifiHistory}
                 sessions={sessions}
+                sessionMetrics={sessionMetrics}
+                sessionMetricHistory={sessionMetricHistory}
                 selectedSerial={targetDevice?.serial ?? null}
                 autoRefresh={autoRefresh}
                 refreshing={refreshingDevices}
                 onToggleAutoRefresh={setAutoRefresh}
-                onRefreshDevices={() => refreshDevices(false)}
+                onRefreshDevices={() => refreshDevices(false, true)}
                 onRestartAdb={async () => {
                   const res = await api.adbRestartServer();
                   pushToast(
                     res.ok ? 'success' : 'error',
                     res.message || t(lang, 'toastAdbRestarted')
                   );
-                  await refreshDevices(false);
+                  await refreshDevices(false, true);
                 }}
-                onSelectDevice={(serial) => setSelectedSerial(serial)}
+                onSelectDevice={(serial) => selectDeviceWithPreset(serial)}
+                onPingDevice={(serial) => {
+                  void measureDeviceLatency(serial);
+                }}
                 onSaveAlias={(serial, alias) => {
-                  updateConfig((prev) => ({
-                    ...prev,
-                    devices: {
-                      ...prev.devices,
-                      [serial]: {
-                        serial,
-                        alias,
-                        presetId: prev.devices[serial]?.presetId ?? null,
-                        lastWifiAddress:
-                          prev.devices[serial]?.lastWifiAddress ?? null,
-                        lastSeen: Date.now(),
+                  updateConfig(
+                    (prev) => ({
+                      ...prev,
+                      devices: {
+                        ...prev.devices,
+                        [serial]: {
+                          serial,
+                          alias,
+                          presetId: prev.devices[serial]?.presetId ?? null,
+                          lastWifiAddress:
+                            prev.devices[serial]?.lastWifiAddress ?? null,
+                          lastSeen: Date.now(),
+                        },
                       },
-                    },
-                  }));
+                    }),
+                    true
+                  );
                 }}
                 onSetDevicePreset={(serial, presetId) => {
-                  updateConfig((prev) => ({
-                    ...prev,
-                    devices: {
-                      ...prev.devices,
-                      [serial]: {
-                        serial,
-                        alias: prev.devices[serial]?.alias ?? '',
-                        presetId,
-                        lastWifiAddress:
-                          prev.devices[serial]?.lastWifiAddress ?? null,
-                        lastSeen: Date.now(),
-                      },
+                  updateConfig(
+                    (prev) => {
+                      const nextDevices = {
+                        ...prev.devices,
+                        [serial]: {
+                          serial,
+                          alias: prev.devices[serial]?.alias ?? '',
+                          presetId,
+                          lastWifiAddress:
+                            prev.devices[serial]?.lastWifiAddress ?? null,
+                          lastSeen: Date.now(),
+                        },
+                      };
+                      const shouldSwitchActive =
+                        serial === (targetDevice?.serial ?? selectedSerial) &&
+                        presetId !== null &&
+                        prev.presets.some((p) => p.id === presetId);
+                      return {
+                        ...prev,
+                        activePresetId: shouldSwitchActive
+                          ? (presetId as string)
+                          : prev.activePresetId,
+                        devices: nextDevices,
+                      };
                     },
-                  }));
+                    true
+                  );
                 }}
                 onQuickMirror={(device) => {
-                  setSelectedSerial(device.serial);
+                  selectDeviceWithPreset(device.serial);
                   launchSession({
                     device,
                     customOptions: getDeviceEffectiveOptions(device),
                   });
                 }}
                 onQuickVirtualDisplay={(device) => {
-                  setSelectedSerial(device.serial);
+                  selectDeviceWithPreset(device.serial);
                   launchSession({
                     device,
                     customOptions: getDeviceEffectiveOptions(device),
@@ -697,20 +939,23 @@ export function App() {
                     if (res.ok && res.data) {
                       const addr = res.data;
                       const dev = devices.find((d) => d.serial === serial);
-                      updateConfig((prev) => ({
-                        ...prev,
-                        wifiHistory: [
-                          {
-                            address: addr,
-                            alias:
-                              prev.devices[serial]?.alias || dev?.model || null,
-                            lastConnected: Date.now(),
-                          },
-                          ...prev.wifiHistory.filter((h) => h.address !== addr),
-                        ].slice(0, 10),
-                      }));
+                      updateConfig(
+                        (prev) => ({
+                          ...prev,
+                          wifiHistory: [
+                            {
+                              address: addr,
+                              alias:
+                                prev.devices[serial]?.alias || dev?.model || null,
+                              lastConnected: Date.now(),
+                            },
+                            ...prev.wifiHistory.filter((h) => h.address !== addr),
+                          ].slice(0, 10),
+                        }),
+                        true
+                      );
                     }
-                    await refreshDevices(false);
+                    await refreshDevices(false, true);
                   } catch (err) {
                     pushToast('error', String(err));
                   }
@@ -728,20 +973,23 @@ export function App() {
                     const res = await api.adbConnect(address);
                     pushToast(res.ok ? 'success' : 'error', res.message);
                     if (res.ok) {
-                      updateConfig((prev) => ({
-                        ...prev,
-                        wifiHistory: [
-                          {
-                            address,
-                            alias:
-                              prev.wifiHistory.find((h) => h.address === address)
-                                ?.alias ?? null,
-                            lastConnected: Date.now(),
-                          },
-                          ...prev.wifiHistory.filter((h) => h.address !== address),
-                        ].slice(0, 10),
-                      }));
-                      await refreshDevices(false);
+                      updateConfig(
+                        (prev) => ({
+                          ...prev,
+                          wifiHistory: [
+                            {
+                              address,
+                              alias:
+                                prev.wifiHistory.find((h) => h.address === address)
+                                  ?.alias ?? null,
+                              lastConnected: Date.now(),
+                            },
+                            ...prev.wifiHistory.filter((h) => h.address !== address),
+                          ].slice(0, 10),
+                        }),
+                        true
+                      );
+                      await refreshDevices(false, true);
                     }
                   } catch (err) {
                     pushToast('error', String(err));
@@ -751,18 +999,21 @@ export function App() {
                   try {
                     const res = await api.adbDisconnect(address);
                     pushToast(res.ok ? 'info' : 'error', res.message);
-                    await refreshDevices(false);
+                    await refreshDevices(false, true);
                   } catch (err) {
                     pushToast('error', String(err));
                   }
                 }}
                 onRemoveWifiHistory={(address) => {
-                  updateConfig((prev) => ({
-                    ...prev,
-                    wifiHistory: prev.wifiHistory.filter(
-                      (h) => h.address !== address
-                    ),
-                  }));
+                  updateConfig(
+                    (prev) => ({
+                      ...prev,
+                      wifiHistory: prev.wifiHistory.filter(
+                        (h) => h.address !== address
+                      ),
+                    }),
+                    true
+                  );
                 }}
                 onStopSession={async (sessionId) => {
                   try {
@@ -809,7 +1060,7 @@ export function App() {
                     config.recordDir || appInfo?.defaultRecordDir
                   );
                   if (chosen) {
-                    updateConfig((prev) => ({ ...prev, recordDir: chosen }));
+                    updateConfig((prev) => ({ ...prev, recordDir: chosen }), true);
                   }
                 }}
                 onOpenRecordDir={async () => {
@@ -938,7 +1189,10 @@ export function App() {
                     config.screenshotDir || appInfo?.defaultScreenshotDir
                   );
                   if (chosen) {
-                    updateConfig((prev) => ({ ...prev, screenshotDir: chosen }));
+                    updateConfig(
+                      (prev) => ({ ...prev, screenshotDir: chosen }),
+                      true
+                    );
                   }
                 }}
                 onOpenScreenshotDir={async () => {
@@ -966,6 +1220,7 @@ export function App() {
                   }
                 }}
                 onApplyPreset={handleSelectPreset}
+                onResetBuiltinPreset={handleResetBuiltinPreset}
                 onCreatePreset={handleCreatePreset}
                 onOverwritePreset={handleOverwritePreset}
                 onDuplicatePreset={handleDuplicatePreset}
@@ -998,15 +1253,29 @@ export function App() {
                   if (!res.ok) pushToast('error', res.message);
                 }}
                 onUpdateConfig={(patch) =>
-                  updateConfig((prev) => ({ ...prev, ...patch }))
+                  updateConfig((prev) => ({ ...prev, ...patch }), true)
                 }
                 onUpdateOptions={updateOptions}
                 onResetCurrentOptions={() => {
-                  setOptions(createDefaultOptions(activePreset.options));
-                  pushToast(
-                    'info',
-                    t(lang, 'toastPresetApplied', { name: activePresetDisplayName })
-                  );
+                  if (activePreset.builtin) {
+                    handleResetBuiltinPreset(activePreset.id);
+                  } else {
+                    updateConfig(
+                      (prev) => ({
+                        ...prev,
+                        presets: prev.presets.map((p) =>
+                          p.id === activePreset.id
+                            ? { ...p, options: createDefaultOptions() }
+                            : p
+                        ),
+                      }),
+                      true
+                    );
+                    pushToast(
+                      'success',
+                      t(lang, 'toastPresetReset', { name: activePresetDisplayName })
+                    );
+                  }
                 }}
               />
             )}
@@ -1017,7 +1286,7 @@ export function App() {
             devices={devices}
             deviceAliases={deviceAliases}
             selectedSerial={targetDevice?.serial ?? null}
-            onSelectSerial={(serial) => setSelectedSerial(serial)}
+            onSelectSerial={(serial) => selectDeviceWithPreset(serial)}
             presets={config.presets}
             activePresetId={config.activePresetId}
             onSelectPreset={handleSelectPreset}

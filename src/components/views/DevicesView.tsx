@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AppWindow,
   Battery,
   Camera,
   Check,
   Edit3,
+  Gauge,
+  Loader2,
   MonitorSmartphone,
   Pencil,
   Play,
@@ -26,19 +29,110 @@ import type {
   DeviceInfo,
   DeviceMemory,
   Language,
+  LatencySnapshot,
   Preset,
   SessionInfo,
+  SessionMetricsEvent,
   WifiHistoryEntry,
 } from '../../types';
 import { AppleSwitch, SegmentedControl } from '../ui/Controls';
+
+function latencyTone(ms: number | null | undefined): 'green' | 'orange' | 'red' | 'neutral' {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return 'neutral';
+  if (ms < 20) return 'green';
+  if (ms <= 50) return 'orange';
+  return 'red';
+}
+
+function LatencySparkline({
+  values,
+  tone,
+  idSuffix,
+}: {
+  values: number[];
+  tone: 'green' | 'orange' | 'red' | 'neutral';
+  idSuffix: string;
+}) {
+  const width = 124;
+  const height = 30;
+  if (values.length < 2) {
+    return (
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+        <line
+          x1="2"
+          y1={height / 2}
+          x2={width - 2}
+          y2={height / 2}
+          stroke="var(--separator)"
+          strokeWidth="1.5"
+          strokeDasharray="3 3"
+        />
+      </svg>
+    );
+  }
+
+  const maxVal = Math.max(...values, 40);
+  const minVal = Math.min(...values, 0);
+  const span = Math.max(maxVal - minVal, 8);
+  const padX = 2;
+  const padY = 4;
+  const plotW = width - padX * 2;
+  const plotH = height - padY * 2;
+
+  const coords = values.map((v, idx) => {
+    const x = padX + (idx / (values.length - 1)) * plotW;
+    const y = padY + plotH - ((v - minVal) / span) * plotH;
+    return [x, y] as const;
+  });
+
+  const linePath = coords
+    .map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
+    .join(' ');
+  const areaPath = `${linePath} L${coords[coords.length - 1][0].toFixed(1)},${height} L${coords[0][0].toFixed(1)},${height} Z`;
+  const [lastX, lastY] = coords[coords.length - 1];
+  const colorVar =
+    tone === 'green'
+      ? 'var(--sys-green)'
+      : tone === 'orange'
+        ? 'var(--sys-orange)'
+        : tone === 'red'
+          ? 'var(--sys-red)'
+          : 'var(--tint)';
+  const gradId = `spark-${idSuffix.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={colorVar} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={colorVar} stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      <path d={areaPath} fill={`url(#${gradId})`} />
+      <path
+        d={linePath}
+        fill="none"
+        stroke={colorVar}
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx={lastX} cy={lastY} r="2.6" fill={colorVar} />
+    </svg>
+  );
+}
 
 interface DevicesViewProps {
   lang: Language;
   devices: DeviceInfo[];
   deviceMemories: Record<string, DeviceMemory>;
+  deviceLatencies: Record<string, LatencySnapshot>;
+  pingingSerials: Record<string, boolean>;
   presets: Preset[];
   wifiHistory: WifiHistoryEntry[];
   sessions: SessionInfo[];
+  sessionMetrics: Record<string, SessionMetricsEvent>;
+  sessionMetricHistory: Record<string, number[]>;
   selectedSerial: string | null;
   autoRefresh: boolean;
   refreshing: boolean;
@@ -46,6 +140,7 @@ interface DevicesViewProps {
   onRefreshDevices: () => void;
   onRestartAdb: () => void;
   onSelectDevice: (serial: string) => void;
+  onPingDevice: (serial: string) => void;
   onSaveAlias: (serial: string, alias: string) => void;
   onSetDevicePreset: (serial: string, presetId: string | null) => void;
   onQuickMirror: (device: DeviceInfo) => void;
@@ -74,9 +169,13 @@ export function DevicesView({
   lang,
   devices,
   deviceMemories,
+  deviceLatencies,
+  pingingSerials,
   presets,
   wifiHistory,
   sessions,
+  sessionMetrics,
+  sessionMetricHistory,
   selectedSerial,
   autoRefresh,
   refreshing,
@@ -84,6 +183,7 @@ export function DevicesView({
   onRefreshDevices,
   onRestartAdb,
   onSelectDevice,
+  onPingDevice,
   onSaveAlias,
   onSetDevicePreset,
   onQuickMirror,
@@ -395,6 +495,57 @@ export function DevicesView({
                         {device.battery}%
                       </span>
                     )}
+                    {isOnline && (() => {
+                      const snap = deviceLatencies[device.serial];
+                      const pinging = Boolean(pingingSerials[device.serial]);
+                      const rtt = snap?.ok ? snap.rttMs : null;
+                      const tone = latencyTone(rtt);
+                      const badgeCls =
+                        tone === 'green'
+                          ? 'badge-green'
+                          : tone === 'orange'
+                            ? 'badge-orange'
+                            : tone === 'red'
+                              ? 'badge-red'
+                              : 'badge-neutral';
+                      const latencyTooltip =
+                        snap?.ok && rtt != null
+                          ? `${t(lang, 'latencyRttLabel')}: ${rtt.toFixed(1)} ms${
+                              snap.tcpRttMs != null
+                                ? ` · ${t(lang, 'latencyTcpLabel')}: ${snap.tcpRttMs.toFixed(1)} ms`
+                                : ''
+                            }`
+                          : snap?.error || t(lang, 'testLatency');
+                      return (
+                        <span
+                          className="spec-latency-wrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className={`chip tnum ${badgeCls}`} title={latencyTooltip}>
+                            <Gauge size={11} strokeWidth={2.1} />
+                            {pinging && rtt == null
+                              ? t(lang, 'latencyMeasuring')
+                              : rtt != null
+                                ? `${rtt.toFixed(1)} ms`
+                                : t(lang, 'latencyUnavailable')}
+                          </span>
+                          <button
+                            type="button"
+                            className="ping-btn"
+                            disabled={pinging}
+                            title={t(lang, 'testLatency')}
+                            aria-label={t(lang, 'testLatency')}
+                            onClick={() => onPingDevice(device.serial)}
+                          >
+                            {pinging ? (
+                              <Loader2 size={13} strokeWidth={2} className="spin" />
+                            ) : (
+                              <Activity size={13} strokeWidth={2} />
+                            )}
+                          </button>
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   <div
@@ -687,66 +838,152 @@ export function DevicesView({
                       ? t(lang, 'modeOtg')
                       : t(lang, 'modeMirror');
               const isRunning = session.status === 'running';
+              const metric = sessionMetrics[session.id];
+              const history = sessionMetricHistory[session.id] ?? [];
+              const rttTone = latencyTone(metric?.rttMs);
+              const estTone = latencyTone(
+                metric?.estimatedEndToEndMs != null
+                  ? metric.estimatedEndToEndMs - 15
+                  : metric?.rttMs
+              );
 
               return (
-                <div key={session.id} className="list-row">
-                  <div className="row-leading">
-                    <span
-                      className={`status-dot ${isRunning ? 'green' : 'muted'}`}
-                    />
-                    <div className="row-text">
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <span className="row-title">{session.deviceLabel}</span>
-                        <span className="chip badge-tint">{modeLabel}</span>
-                        <span
-                          className={`chip ${isRunning ? 'badge-green' : 'badge-neutral'}`}
+                <div key={session.id} className="session-item">
+                  <div className="session-item-top">
+                    <div className="row-leading">
+                      <span
+                        className={`status-dot ${isRunning ? 'green' : 'muted'}`}
+                      />
+                      <div className="row-text">
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                          }}
                         >
-                          {isRunning
-                            ? t(lang, 'sessionRunning')
-                            : `${t(lang, 'sessionExited')}${
-                                session.exitCode !== null ? ` (${session.exitCode})` : ''
-                              }`}
-                        </span>
-                        {session.recordFile && (
-                          <span className="chip badge-red">
-                            {t(lang, 'recordingBadge')}
+                          <span className="row-title">{session.deviceLabel}</span>
+                          <span className="chip badge-tint">{modeLabel}</span>
+                          <span
+                            className={`chip ${isRunning ? 'badge-green' : 'badge-neutral'}`}
+                          >
+                            {isRunning
+                              ? t(lang, 'sessionRunning')
+                              : `${t(lang, 'sessionExited')}${
+                                  session.exitCode !== null ? ` (${session.exitCode})` : ''
+                                }`}
                           </span>
-                        )}
-                      </div>
-                      <div className="row-desc tnum">
-                        PID {session.pid}
-                        {isRunning && ` · ${formatDuration(session.startedAt, now)}`}
-                        {session.recordFile ? ` · ${session.recordFile}` : ''}
+                          {session.recordFile && (
+                            <span className="chip badge-red">
+                              {t(lang, 'recordingBadge')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="row-desc tnum">
+                          PID {session.pid}
+                          {isRunning && ` · ${formatDuration(session.startedAt, now)}`}
+                          {session.recordFile ? ` · ${session.recordFile}` : ''}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="row-control">
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => onViewSessionLogs(session.id)}
-                    >
-                      <Terminal size={13} strokeWidth={1.9} />
-                      <span>{t(lang, 'viewLogs')}</span>
-                    </button>
-                    {isRunning && (
+                    <div className="row-control">
                       <button
                         type="button"
-                        className="btn btn-destructive btn-sm"
-                        onClick={() => onStopSession(session.id)}
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => onViewSessionLogs(session.id)}
                       >
-                        <Square size={11} strokeWidth={2.2} fill="currentColor" />
-                        <span>{t(lang, 'stopSession')}</span>
+                        <Terminal size={13} strokeWidth={1.9} />
+                        <span>{t(lang, 'viewLogs')}</span>
                       </button>
-                    )}
+                      {isRunning && (
+                        <button
+                          type="button"
+                          className="btn btn-destructive btn-sm"
+                          onClick={() => onStopSession(session.id)}
+                        >
+                          <Square size={11} strokeWidth={2.2} fill="currentColor" />
+                          <span>{t(lang, 'stopSession')}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {isRunning && session.mode !== 'otg' && (
+                    <div className="session-telemetry">
+                      <div className="telemetry-metrics tnum">
+                        <div className="telemetry-stat">
+                          <span className="telemetry-label">
+                            {t(lang, 'latencyRttLabel')}
+                          </span>
+                          <div className="telemetry-value-row">
+                            <span
+                              className={`telemetry-value${
+                                rttTone !== 'neutral' ? ` tone-${rttTone}` : ''
+                              }`}
+                            >
+                              {metric?.rttMs != null
+                                ? `${metric.rttMs.toFixed(1)} ms`
+                                : '—'}
+                            </span>
+                            {metric?.tcpRttMs != null && (
+                              <span className="telemetry-sub">
+                                TCP {metric.tcpRttMs.toFixed(1)} ms
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="telemetry-stat">
+                          <span className="telemetry-label">
+                            {t(lang, 'latencyFpsLabel')}
+                          </span>
+                          <div className="telemetry-value-row">
+                            <span className="telemetry-value">
+                              {metric?.fps != null
+                                ? `${metric.fps.toFixed(1)} fps`
+                                : '—'}
+                            </span>
+                            {metric?.skippedFrames != null && metric.skippedFrames > 0 && (
+                              <span className="chip badge-orange">
+                                {t(lang, 'skippedFramesBadge', {
+                                  count: metric.skippedFrames,
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          className="telemetry-stat"
+                          title={t(lang, 'latencyEstTooltip')}
+                        >
+                          <span className="telemetry-label">
+                            {t(lang, 'latencyEstLabel')}
+                          </span>
+                          <div className="telemetry-value-row">
+                            <span
+                              className={`telemetry-value${
+                                estTone !== 'neutral' ? ` tone-${estTone}` : ''
+                              }`}
+                            >
+                              {metric?.estimatedEndToEndMs != null
+                                ? `~${Math.round(metric.estimatedEndToEndMs)} ms`
+                                : t(lang, 'latencyWarmingUp')}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="telemetry-sparkline" title={t(lang, 'latencyEstTooltip')}>
+                        <LatencySparkline
+                          values={history}
+                          tone={rttTone !== 'neutral' ? rttTone : estTone}
+                          idSuffix={session.id}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })

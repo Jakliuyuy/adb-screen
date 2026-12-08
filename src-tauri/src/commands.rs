@@ -5,7 +5,7 @@ use crate::scrcpy;
 use crate::{perform_clean_quit, AppState};
 use adb_screen_core::{
     build_scrcpy_command_args, strip_verbatim_prefix, ActionResult, AppConfig, AppInfo, CameraList,
-    DeviceApp, DeviceInfo, DisplayList, EncoderList, ScrcpyOptions, SessionInfo,
+    DeviceApp, DeviceInfo, DisplayList, EncoderList, LatencySnapshot, ScrcpyOptions, SessionInfo,
     StartSessionRequest, APP_VERSION, SCRCPY_VERSION,
 };
 use std::fs;
@@ -148,6 +148,16 @@ pub async fn adb_screenshot(
 #[tauri::command]
 pub async fn adb_restart_server(app: AppHandle) -> Result<ActionResult, String> {
     tauri::async_runtime::spawn_blocking(move || adb::restart_server(&app))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn measure_device_latency(
+    app: AppHandle,
+    serial: String,
+) -> Result<LatencySnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || adb::measure_device_latency(&app, &serial))
         .await
         .map_err(|e| format!("Task join error: {e}"))?
 }

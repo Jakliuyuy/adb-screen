@@ -1,8 +1,10 @@
+use crate::adb;
 use crate::binaries::{new_scrcpy_command, resolve_binaries};
 use adb_screen_core::{
-    build_scrcpy_command_args, format_command_preview, parse_scrcpy_apps, parse_scrcpy_cameras,
-    parse_scrcpy_displays, parse_scrcpy_encoders, strip_verbatim_prefix, ActionResult, CameraList,
-    DeviceApp, DisplayList, EncoderList, SessionInfo, SessionLogEvent, SessionStatusEvent,
+    build_scrcpy_command_args, estimate_end_to_end_latency_ms, format_command_preview,
+    parse_scrcpy_apps, parse_scrcpy_cameras, parse_scrcpy_displays, parse_scrcpy_encoders,
+    parse_scrcpy_fps_line, strip_verbatim_prefix, ActionResult, CameraList, DeviceApp, DisplayList,
+    EncoderList, SessionInfo, SessionLogEvent, SessionMetricsEvent, SessionStatusEvent,
     StartSessionRequest,
 };
 use std::collections::HashMap;
@@ -44,6 +46,42 @@ fn emit_status(app: &AppHandle, session: &SessionInfo) {
         session: session.clone(),
     };
     let _ = app.emit("session-status", payload);
+}
+
+#[derive(Debug, Clone)]
+struct SessionTelemetry {
+    rtt_ms: Option<f64>,
+    tcp_rtt_ms: Option<f64>,
+    fps: Option<f64>,
+    skipped_frames: Option<u32>,
+    video_buffer_ms: u32,
+    audio_buffer_ms: u32,
+}
+
+fn emit_metrics(
+    app: &AppHandle,
+    session_id: &str,
+    serial: Option<&str>,
+    telemetry: &SessionTelemetry,
+) {
+    let estimated = estimate_end_to_end_latency_ms(
+        telemetry.rtt_ms,
+        telemetry.fps,
+        telemetry.video_buffer_ms,
+    );
+    let payload = SessionMetricsEvent {
+        session_id: session_id.to_string(),
+        serial: serial.map(ToString::to_string),
+        timestamp: now_ms(),
+        rtt_ms: telemetry.rtt_ms,
+        tcp_rtt_ms: telemetry.tcp_rtt_ms,
+        fps: telemetry.fps,
+        skipped_frames: telemetry.skipped_frames,
+        video_buffer_ms: telemetry.video_buffer_ms,
+        audio_buffer_ms: telemetry.audio_buffer_ms,
+        estimated_end_to_end_ms: estimated,
+    };
+    let _ = app.emit("session-metrics", payload);
 }
 
 struct ManagedSession {
@@ -147,6 +185,22 @@ impl SessionManager {
 
         let child_arc = Arc::new(Mutex::new(Some(child)));
         let finalized = Arc::new(AtomicBool::new(false));
+        let telemetry = Arc::new(Mutex::new(SessionTelemetry {
+            rtt_ms: None,
+            tcp_rtt_ms: None,
+            fps: None,
+            skipped_frames: None,
+            video_buffer_ms: if options.video_enabled {
+                options.video_buffer
+            } else {
+                0
+            },
+            audio_buffer_ms: if options.audio_enabled {
+                options.audio_buffer
+            } else {
+                0
+            },
+        }));
 
         {
             let mut guard = self
@@ -172,10 +226,86 @@ impl SessionManager {
         emit_status(app, &info);
 
         if let Some(out) = stdout {
-            spawn_pipe_reader(app.clone(), session_id.clone(), "stdout", out);
+            spawn_pipe_reader(
+                app.clone(),
+                session_id.clone(),
+                info.serial.clone(),
+                "stdout",
+                out,
+                Arc::clone(&telemetry),
+            );
         }
         if let Some(err) = stderr {
-            spawn_pipe_reader(app.clone(), session_id.clone(), "stderr", err);
+            spawn_pipe_reader(
+                app.clone(),
+                session_id.clone(),
+                info.serial.clone(),
+                "stderr",
+                err,
+                Arc::clone(&telemetry),
+            );
+        }
+
+        // Spawn lightweight per-session RTT telemetry thread (stops cleanly on session exit)
+        if !req.otg_mode {
+            if let Some(target_serial) = info.serial.clone() {
+                let app_metrics = app.clone();
+                let metrics_id = session_id.clone();
+                let metrics_finalized = Arc::clone(&finalized);
+                let metrics_telemetry = Arc::clone(&telemetry);
+                let _ = thread::Builder::new()
+                    .name(format!("scrcpy-metrics-{seq}"))
+                    .spawn(move || {
+                        // Brief warm-up before first RTT probe
+                        for _ in 0..3 {
+                            if metrics_finalized.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            thread::sleep(Duration::from_millis(120));
+                        }
+
+                        while !metrics_finalized.load(Ordering::Relaxed) {
+                            if let Ok(snap) =
+                                adb::measure_device_latency(&app_metrics, &target_serial)
+                            {
+                                if metrics_finalized.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                if snap.ok || snap.tcp_rtt_ms.is_some() {
+                                    let snapshot_copy = {
+                                        if let Ok(mut guard) = metrics_telemetry.lock() {
+                                            if snap.rtt_ms.is_some() {
+                                                guard.rtt_ms = snap.rtt_ms;
+                                            }
+                                            if snap.tcp_rtt_ms.is_some() {
+                                                guard.tcp_rtt_ms = snap.tcp_rtt_ms;
+                                            }
+                                            Some(guard.clone())
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    if let Some(t) = snapshot_copy {
+                                        emit_metrics(
+                                            &app_metrics,
+                                            &metrics_id,
+                                            Some(&target_serial),
+                                            &t,
+                                        );
+                                    }
+                                }
+                            }
+
+                            // 1500ms interval split into 150ms slices for fast exit on stop
+                            for _ in 0..10 {
+                                if metrics_finalized.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                thread::sleep(Duration::from_millis(150));
+                            }
+                        }
+                    });
+            }
         }
 
         // Waiter thread polls try_wait() with short locks so stop_session can never deadlock
@@ -360,8 +490,10 @@ impl SessionManager {
 fn spawn_pipe_reader<R: Read + Send + 'static>(
     app: AppHandle,
     session_id: String,
+    serial: Option<String>,
     stream: &'static str,
     pipe: R,
+    telemetry: Arc<Mutex<SessionTelemetry>>,
 ) {
     let _ = thread::Builder::new()
         .name(format!("scrcpy-{stream}"))
@@ -377,7 +509,21 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
                             .trim_end_matches(&['\r', '\n'][..])
                             .to_string();
                         if !line.is_empty() {
-                            emit_log(&app, &session_id, stream, line);
+                            emit_log(&app, &session_id, stream, &line);
+                            if let Some((fps, skipped)) = parse_scrcpy_fps_line(&line) {
+                                let snapshot = {
+                                    if let Ok(mut guard) = telemetry.lock() {
+                                        guard.fps = Some(fps);
+                                        guard.skipped_frames = Some(skipped);
+                                        Some(guard.clone())
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(t) = snapshot {
+                                    emit_metrics(&app, &session_id, serial.as_deref(), &t);
+                                }
+                            }
                         }
                     }
                     Err(_) => break,

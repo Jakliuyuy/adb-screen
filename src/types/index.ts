@@ -92,10 +92,11 @@ export interface ScrcpyOptions {
   cameraFps: number;
   cameraHighSpeed: boolean;
 
-  // Recording
+  // Recording & Telemetry
   recordEnabled: boolean;
   recordFormat: 'mp4' | 'mkv' | 'opus' | 'flac' | 'wav';
   noVideoPlayback: boolean;
+  printFps: boolean;
 
   // Connection & Extra
   forceAdbForward: boolean;
@@ -194,6 +195,28 @@ export interface SessionStatusEvent {
   status: 'running' | 'exited';
   exitCode: number | null;
   session?: SessionInfo;
+}
+
+export interface LatencySnapshot {
+  serial: string;
+  rttMs: number | null;
+  tcpRttMs: number | null;
+  timestamp: number;
+  ok: boolean;
+  error?: string | null;
+}
+
+export interface SessionMetricsEvent {
+  sessionId: string;
+  serial: string | null;
+  timestamp: number;
+  rttMs: number | null;
+  tcpRttMs: number | null;
+  fps: number | null;
+  skippedFrames: number | null;
+  videoBufferMs: number;
+  audioBufferMs: number;
+  estimatedEndToEndMs: number | null;
 }
 
 export interface DeviceApp {

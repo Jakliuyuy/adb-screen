@@ -3,7 +3,7 @@ import type { AppConfig, Preset, ScrcpyOptions } from '../types';
 export function createDefaultOptions(
   overrides: Partial<ScrcpyOptions> = {}
 ): ScrcpyOptions {
-  return {
+  const base: ScrcpyOptions = {
     videoEnabled: true,
     videoSource: 'display',
     displayId: '',
@@ -71,11 +71,17 @@ export function createDefaultOptions(
     recordEnabled: false,
     recordFormat: 'mp4',
     noVideoPlayback: false,
+    printFps: true,
 
     forceAdbForward: false,
     extraArgs: '',
-    ...overrides,
   };
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v !== undefined) {
+      (base as unknown as Record<string, unknown>)[k] = v;
+    }
+  }
+  return base;
 }
 
 export const BUILTIN_PRESETS: Preset[] = [
@@ -95,7 +101,7 @@ export const BUILTIN_PRESETS: Preset[] = [
   {
     id: 'gaming',
     name: '高帧游戏 120fps',
-    description: '120fps · H.265 16M · D3D11VA 硬解 · 息屏防休眠低延迟',
+    description: '120fps · H.265 16M · D3D11VA 硬解 · 防休眠低延迟',
     builtin: true,
     options: createDefaultOptions({
       maxSize: 0,
@@ -105,7 +111,7 @@ export const BUILTIN_PRESETS: Preset[] = [
       hwdec: 'd3d11va',
       audioBitRate: '128K',
       audioBuffer: 30,
-      turnScreenOff: true,
+      turnScreenOff: false,
       stayAwake: true,
       keepActive: true,
       keyboardMode: 'uhid',
@@ -114,14 +120,14 @@ export const BUILTIN_PRESETS: Preset[] = [
   {
     id: 'office',
     name: '低延迟办公',
-    description: '1600px · 60fps · 6M · 息屏置顶 + 优先文本输入，适合桌面协同',
+    description: '1600px · 60fps · 6M · 窗口置顶 + 优先文本输入，适合桌面协同',
     builtin: true,
     options: createDefaultOptions({
       maxSize: 1600,
       maxFps: 60,
       videoBitRate: '6M',
       videoCodec: 'h264',
-      turnScreenOff: true,
+      turnScreenOff: false,
       stayAwake: true,
       alwaysOnTop: true,
       preferText: true,
@@ -177,11 +183,11 @@ export const BUILTIN_PRESET_LABELS_ZH: Record<
   },
   gaming: {
     name: '高帧游戏 120fps',
-    description: '120fps · H.265 16M · D3D11VA 硬解 · 息屏防休眠低延迟',
+    description: '120fps · H.265 16M · D3D11VA 硬解 · 防休眠低延迟',
   },
   office: {
     name: '低延迟办公',
-    description: '1600px · 60fps · 6M · 息屏置顶 + 优先文本输入，适合桌面协同',
+    description: '1600px · 60fps · 6M · 窗口置顶 + 优先文本输入，适合桌面协同',
   },
   'flex-desktop': {
     name: '弹性桌面虚拟屏',
@@ -203,11 +209,11 @@ export const BUILTIN_PRESET_LABELS_EN: Record<
   },
   gaming: {
     name: 'Gaming 120fps',
-    description: '120fps · H.265 16M · D3D11VA hardware decode · screen off & UHID',
+    description: '120fps · H.265 16M · D3D11VA hardware decode · stay awake & UHID',
   },
   office: {
     name: 'Low-Latency Office',
-    description: '1600px · 60fps · 6M · Screen off, always on top, prefer text',
+    description: '1600px · 60fps · 6M · Always on top, stay awake, prefer text',
   },
   'flex-desktop': {
     name: 'Flex Desktop Display',
@@ -228,6 +234,19 @@ export function getPresetDisplayText(
     if (map[preset.id]) return map[preset.id];
   }
   return { name: preset.name, description: preset.description };
+}
+
+export function getBuiltinPresetDefaults(id: string): Preset | null {
+  const found = BUILTIN_PRESETS.find((p) => p.id === id);
+  return found ? { ...found, options: { ...found.options } } : null;
+}
+
+export function isPresetModifiedFromBuiltin(preset: Preset): boolean {
+  if (!preset.builtin) return false;
+  const def = BUILTIN_PRESETS.find((p) => p.id === preset.id);
+  if (!def) return false;
+  const keys = Object.keys(def.options) as Array<keyof ScrcpyOptions>;
+  return keys.some((k) => preset.options[k] !== def.options[k]);
 }
 
 export function createDefaultConfig(): AppConfig {
@@ -252,13 +271,20 @@ export function createDefaultConfig(): AppConfig {
 export function normalizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
   const base = createDefaultConfig();
   if (!raw) return base;
-  const presets =
+  let presets =
     Array.isArray(raw.presets) && raw.presets.length > 0
       ? raw.presets.map((p) => ({
           ...p,
           options: createDefaultOptions(p.options),
         }))
       : base.presets;
+
+  // Append any missing built-in presets without overwriting user edits on existing ones
+  for (const builtin of BUILTIN_PRESETS) {
+    if (!presets.some((p) => p.id === builtin.id)) {
+      presets = [...presets, { ...builtin, options: { ...builtin.options } }];
+    }
+  }
 
   const activePresetId = presets.some((p) => p.id === raw.activePresetId)
     ? (raw.activePresetId as string)

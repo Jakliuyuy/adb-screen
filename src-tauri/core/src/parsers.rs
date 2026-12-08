@@ -362,6 +362,99 @@ pub fn parse_scrcpy_displays(output: &str) -> DisplayList {
     }
 }
 
+/// Parse official `scrcpy v5.0.1` `--print-fps` log output lines:
+/// - `INFO: 60 fps`
+/// - `INFO: 59 fps (+2 frames skipped)`
+/// - `120 fps` / `59.8 fps (+1 frames skipped)`
+///
+/// Returns `Some((fps, skipped_frames))` only for genuine FPS counter lines.
+pub fn parse_scrcpy_fps_line(line: &str) -> Option<(f64, u32)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let body = if let Some(idx) = trimmed.find("INFO:") {
+        trimmed[idx + "INFO:".len()..].trim()
+    } else {
+        trimmed
+    };
+
+    let (num_part, rest) = body.split_once(" fps")?;
+    let num_str = num_part.trim();
+    if num_str.is_empty() || num_str.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let fps: f64 = num_str.parse().ok()?;
+    if !fps.is_finite() || fps < 0.0 || fps > 1000.0 {
+        return None;
+    }
+
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Some((fps, 0));
+    }
+
+    // Optional `(+N frames skipped)` suffix
+    let inner = rest.strip_prefix("(+")?.strip_suffix(" frames skipped)")?;
+    let skipped: u32 = inner.trim().parse().ok()?;
+    Some((fps, skipped))
+}
+
+/// Format an ADB smart-socket wire protocol frame (`<4-hex-len><payload>`).
+pub fn format_adb_wire_request(payload: &str) -> Vec<u8> {
+    let header = format!("{:04x}", payload.len());
+    let mut frame = Vec::with_capacity(4 + payload.len());
+    frame.extend_from_slice(header.as_bytes());
+    frame.extend_from_slice(payload.as_bytes());
+    frame
+}
+
+/// Parse a 4-byte ADB wire protocol status header (`OKAY` => `Ok(true)`, `FAIL` => `Ok(false)`).
+pub fn parse_adb_wire_status(status: &[u8]) -> Result<bool, String> {
+    match status {
+        b"OKAY" => Ok(true),
+        b"FAIL" => Ok(false),
+        other => Err(format!(
+            "Unexpected ADB protocol response: {:?}",
+            String::from_utf8_lossy(other)
+        )),
+    }
+}
+
+/// If an ADB serial is an IPv4 `ip:port` Wi-Fi target, return it cleanly for direct TCP RTT probing.
+pub fn extract_wifi_socket_addr(serial: &str) -> Option<String> {
+    let trimmed = serial.trim();
+    let (host, port_str) = trimmed.rsplit_once(':')?;
+    if !is_usable_ipv4(host) {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some(format!("{host}:{port}"))
+}
+
+/// Compute transparent estimated end-to-end mirror latency (ms):
+/// `(rttMs / 2.0) + (1000.0 / fps_or_60) + videoBufferMs + 12.0` (encode+D3D11 decode baseline).
+/// Returns `None` if neither `rtt_ms` nor `fps` is available yet.
+pub fn estimate_end_to_end_latency_ms(
+    rtt_ms: Option<f64>,
+    fps: Option<f64>,
+    video_buffer_ms: u32,
+) -> Option<f64> {
+    if rtt_ms.is_none() && fps.is_none() {
+        return None;
+    }
+    let transport_one_way = rtt_ms.unwrap_or(0.0).max(0.0) / 2.0;
+    let effective_fps = fps.filter(|&f| f.is_finite() && f >= 1.0).unwrap_or(60.0);
+    let frame_interval_ms = 1000.0 / effective_fps;
+    const CODEC_BASELINE_MS: f64 = 12.0;
+    let total = transport_one_way + frame_interval_ms + f64::from(video_buffer_ms) + CODEC_BASELINE_MS;
+    Some((total * 10.0).round() / 10.0)
+}
+
 /// Interpret `adb connect` output accurately (adb often exits 0 even on connection failure!).
 pub fn is_adb_connect_success(exit_ok: bool, combined_output: &str) -> bool {
     if !exit_ok {
@@ -540,5 +633,59 @@ scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>
             "Successfully paired to 192.168.1.5:37123 [guid=adb-xxx]\n"
         ));
         assert!(!is_adb_pair_success(true, "Failed: Wrong password or connection was dropped.\n"));
+    }
+
+    #[test]
+    fn parses_official_scrcpy_v5_fps_lines_without_false_positives() {
+        assert_eq!(parse_scrcpy_fps_line("INFO: 60 fps"), Some((60.0, 0)));
+        assert_eq!(
+            parse_scrcpy_fps_line("INFO: 59 fps (+2 frames skipped)"),
+            Some((59.0, 2))
+        );
+        assert_eq!(
+            parse_scrcpy_fps_line("[2026-12-08] INFO: 120 fps (+0 frames skipped)"),
+            Some((120.0, 0))
+        );
+        assert_eq!(parse_scrcpy_fps_line("0 fps"), Some((0.0, 0)));
+        assert_eq!(parse_scrcpy_fps_line("INFO: FPS counter started"), None);
+        assert_eq!(
+            parse_scrcpy_fps_line("INFO: Texture: 486x1080 @ 60fps"),
+            None
+        );
+        assert_eq!(
+            parse_scrcpy_fps_line("    --camera-id=0 (back, 4000x3000, fps=[15, 30])"),
+            None
+        );
+    }
+
+    #[test]
+    fn formats_adb_wire_protocol_and_estimates_latency() {
+        assert_eq!(
+            format_adb_wire_request("host:transport:ABC123"),
+            b"0015host:transport:ABC123"
+        );
+        assert_eq!(format_adb_wire_request("shell:echo 1"), b"000cshell:echo 1");
+        assert_eq!(parse_adb_wire_status(b"OKAY"), Ok(true));
+        assert_eq!(parse_adb_wire_status(b"FAIL"), Ok(false));
+        assert!(parse_adb_wire_status(b"NOPE").is_err());
+
+        assert_eq!(
+            extract_wifi_socket_addr("192.168.1.108:5555").as_deref(),
+            Some("192.168.1.108:5555")
+        );
+        assert_eq!(extract_wifi_socket_addr("24091RKB5C"), None);
+        assert_eq!(extract_wifi_socket_addr("127.0.0.1:5555"), None);
+
+        assert_eq!(estimate_end_to_end_latency_ms(None, None, 0), None);
+        // 10/2 + 1000/100 + 0 + 12 = 27.0 ms
+        assert_eq!(
+            estimate_end_to_end_latency_ms(Some(10.0), Some(100.0), 0),
+            Some(27.0)
+        );
+        // 20/2 + 1000/60 (16.666...) + 50 + 12 = 88.7 ms
+        assert_eq!(
+            estimate_end_to_end_latency_ms(Some(20.0), None, 50),
+            Some(88.7)
+        );
     }
 }

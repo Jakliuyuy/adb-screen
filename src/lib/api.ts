@@ -14,9 +14,11 @@ import type {
   DeviceInfo,
   DisplayList,
   EncoderList,
+  LatencySnapshot,
   ScrcpyOptions,
   SessionInfo,
   SessionLogEvent,
+  SessionMetricsEvent,
   SessionStatusEvent,
   StartSessionRequest,
 } from '../types';
@@ -34,8 +36,79 @@ const MOCK_CONFIG_KEY = 'adb_screen_preview_config_v1';
 const mockListeners = {
   log: new Set<(ev: SessionLogEvent) => void>(),
   status: new Set<(ev: SessionStatusEvent) => void>(),
+  metrics: new Set<(ev: SessionMetricsEvent) => void>(),
   trayQuickMirror: new Set<() => void>(),
 };
+
+let mockMetricsTimer: number | null = null;
+
+function ensureMockMetricsTicker() {
+  if (mockMetricsTimer !== null || typeof window === 'undefined') return;
+  mockMetricsTimer = window.setInterval(() => {
+    if (mockListeners.metrics.size === 0) return;
+    const now = Date.now();
+    mockSessions
+      .filter((s) => s.status === 'running')
+      .forEach((s) => {
+        const dev = mockDevices.find((d) => d.serial === s.serial);
+        const isWifi = dev?.transport === 'wifi';
+        const rttMs = isWifi
+          ? Number((18.5 + (Math.random() - 0.5) * 9.0).toFixed(1))
+          : Number((7.2 + (Math.random() - 0.5) * 3.2).toFixed(1));
+        const tcpRttMs = isWifi
+          ? Number(Math.max(2.1, rttMs * 0.48 + (Math.random() - 0.5) * 2).toFixed(1))
+          : null;
+        const targetFps = s.args.includes('--max-fps=120') ? 120 : 60;
+        const fps = Number((targetFps - Math.random() * 1.4).toFixed(1));
+        const skippedFrames = Math.random() > 0.85 ? Math.floor(Math.random() * 2) + 1 : 0;
+        const videoBufferMs = 0;
+        const audioBufferMs = 50;
+        const estimatedEndToEndMs = Number(
+          (rttMs / 2 + 1000 / Math.max(fps, 1) + videoBufferMs + 12).toFixed(1)
+        );
+        const ev: SessionMetricsEvent = {
+          sessionId: s.id,
+          serial: s.serial,
+          timestamp: now,
+          rttMs,
+          tcpRttMs,
+          fps,
+          skippedFrames,
+          videoBufferMs,
+          audioBufferMs,
+          estimatedEndToEndMs,
+        };
+        mockListeners.metrics.forEach((cb) => cb(ev));
+      });
+  }, 1500);
+}
+
+export function getInitialMockSessionMetrics(): {
+  latest: Record<string, SessionMetricsEvent>;
+  history: Record<string, number[]>;
+} {
+  const now = Date.now();
+  const baseSamples = [
+    28.4, 27.9, 29.1, 31.2, 28.6, 27.8, 28.2, 30.5, 29.3, 28.1, 27.5, 28.9,
+    29.6, 28.3, 27.7, 28.4,
+  ];
+  const latest: SessionMetricsEvent = {
+    sessionId: 'demo-session-1',
+    serial: '24091RKB5C',
+    timestamp: now,
+    rttMs: 7.8,
+    tcpRttMs: null,
+    fps: 59.8,
+    skippedFrames: 0,
+    videoBufferMs: 0,
+    audioBufferMs: 50,
+    estimatedEndToEndMs: 28.4,
+  };
+  return {
+    latest: { 'demo-session-1': latest },
+    history: { 'demo-session-1': baseSamples },
+  };
+}
 
 let mockDevices: DeviceInfo[] = [
   {
@@ -207,7 +280,7 @@ export const api = {
   async getAppInfo(): Promise<AppInfo> {
     if (!isTauriRuntime()) {
       return {
-        appVersion: '1.0.1',
+        appVersion: '1.0.2',
         scrcpyVersion: '5.0.1',
         isPortable: true,
         configPath: 'D:\\Tools\\ADB-Screen\\data\\config.json',
@@ -242,6 +315,43 @@ export const api = {
       return [...mockDevices];
     }
     return invoke<DeviceInfo[]>('list_devices');
+  },
+
+  async measureDeviceLatency(serial: string): Promise<LatencySnapshot> {
+    if (!isTauriRuntime()) {
+      await new Promise((r) => setTimeout(r, 90 + Math.floor(Math.random() * 70)));
+      const dev = mockDevices.find((d) => d.serial === serial);
+      if (!dev || dev.state !== 'device') {
+        return {
+          serial,
+          rttMs: null,
+          tcpRttMs: null,
+          timestamp: Date.now(),
+          ok: false,
+          error: 'Device offline',
+        };
+      }
+      if (dev.transport === 'wifi') {
+        const rtt = Number((21.4 + (Math.random() - 0.5) * 10).toFixed(1));
+        return {
+          serial,
+          rttMs: rtt,
+          tcpRttMs: Number((rtt * 0.45).toFixed(1)),
+          timestamp: Date.now(),
+          ok: true,
+          error: null,
+        };
+      }
+      return {
+        serial,
+        rttMs: Number((7.6 + (Math.random() - 0.5) * 3.4).toFixed(1)),
+        tcpRttMs: null,
+        timestamp: Date.now(),
+        ok: true,
+        error: null,
+      };
+    }
+    return invoke<LatencySnapshot>('measure_device_latency', { serial });
   },
 
   async adbTcpipConnect(serial: string, port: number): Promise<ActionResult> {
@@ -597,6 +707,17 @@ export const api = {
       };
     }
     return listen<SessionStatusEvent>('session-status', (event) => cb(event.payload));
+  },
+
+  async onSessionMetrics(cb: (ev: SessionMetricsEvent) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      mockListeners.metrics.add(cb);
+      ensureMockMetricsTicker();
+      return () => {
+        mockListeners.metrics.delete(cb);
+      };
+    }
+    return listen<SessionMetricsEvent>('session-metrics', (event) => cb(event.payload));
   },
 
   async onTrayQuickMirror(cb: () => void): Promise<UnlistenFn> {

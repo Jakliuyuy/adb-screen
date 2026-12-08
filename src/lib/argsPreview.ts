@@ -203,6 +203,8 @@ export function buildLocalScrcpyArgs(params: {
     }
     if (o.noVideoPlayback) {
       args.push('--no-video-playback');
+    } else if (o.printFps) {
+      args.push('--print-fps');
     }
   }
 

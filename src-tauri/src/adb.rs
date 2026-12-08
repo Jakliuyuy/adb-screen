@@ -1,14 +1,17 @@
 use crate::binaries::{new_adb_command, resolve_binaries};
 use adb_screen_core::{
-    is_adb_connect_success, is_adb_pair_success, merge_device_info, parse_adb_devices_l,
-    parse_device_shell_props, parse_wifi_ip_from_route, sanitize_filename_component,
-    strip_verbatim_prefix, ActionResult, DeviceInfo, DeviceShellProps,
+    extract_wifi_socket_addr, format_adb_wire_request, is_adb_connect_success, is_adb_pair_success,
+    merge_device_info, parse_adb_devices_l, parse_adb_wire_status, parse_device_shell_props,
+    parse_wifi_ip_from_route, sanitize_filename_component, strip_verbatim_prefix, ActionResult,
+    DeviceInfo, DeviceShellProps, LatencySnapshot,
 };
 use chrono::Local;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 
 const BATCH_SHELL_QUERY: &str = "getprop ro.product.model; echo ---; getprop ro.build.version.release; echo ---; getprop ro.build.version.sdk; echo ---; wm size; echo ---; dumpsys battery | grep level; echo ---; ip route";
@@ -371,4 +374,163 @@ pub fn restart_server(app: &AppHandle) -> Result<ActionResult, String> {
 /// Best-effort `adb kill-server` called only during app exit when `!config.keepAdbOnExit`.
 pub fn kill_server(app: &AppHandle) {
     let _ = run_adb(app, &["kill-server"]);
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn round_tenth(ms: f64) -> f64 {
+    (ms * 10.0).round() / 10.0
+}
+
+fn read_adb_status_or_fail_msg(stream: &mut TcpStream) -> Result<(), String> {
+    let mut status = [0u8; 4];
+    stream
+        .read_exact(&mut status)
+        .map_err(|e| format!("ADB daemon read error: {e}"))?;
+    if parse_adb_wire_status(&status)? {
+        return Ok(());
+    }
+    let mut len_buf = [0u8; 4];
+    let msg = if stream.read_exact(&mut len_buf).is_ok() {
+        let len_str = String::from_utf8_lossy(&len_buf);
+        let len = usize::from_str_radix(&len_str, 16).unwrap_or(0).min(1024);
+        let mut msg_buf = vec![0u8; len];
+        if stream.read_exact(&mut msg_buf).is_ok() {
+            String::from_utf8_lossy(&msg_buf).to_string()
+        } else {
+            "ADB FAIL".to_string()
+        }
+    } else {
+        "ADB FAIL".to_string()
+    };
+    Err(msg)
+}
+
+enum DaemonProbeError {
+    DaemonUnavailable,
+    DeviceError(String),
+}
+
+fn probe_adb_daemon_rtt_ms(serial: &str) -> Result<f64, DaemonProbeError> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 5037));
+    let timeout = Duration::from_millis(1500);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|_| DaemonProbeError::DaemonUnavailable)?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let _ = stream.set_nodelay(true);
+
+    // 1. Select device transport (setup only, excluded from RTT measurement)
+    let transport_req = format_adb_wire_request(&format!("host:transport:{serial}"));
+    stream
+        .write_all(&transport_req)
+        .map_err(|e| DaemonProbeError::DeviceError(format!("Failed to select transport: {e}")))?;
+    read_adb_status_or_fail_msg(&mut stream).map_err(DaemonProbeError::DeviceError)?;
+
+    // 2. Time round-trip `shell:echo 1` over the already-selected ADB transport
+    let shell_req = format_adb_wire_request("shell:echo 1");
+    let t0 = Instant::now();
+    stream
+        .write_all(&shell_req)
+        .map_err(|e| DaemonProbeError::DeviceError(format!("Failed to send shell probe: {e}")))?;
+    read_adb_status_or_fail_msg(&mut stream).map_err(DaemonProbeError::DeviceError)?;
+
+    let mut reply = [0u8; 64];
+    let n = stream
+        .read(&mut reply)
+        .map_err(|e| DaemonProbeError::DeviceError(format!("Failed to read shell reply: {e}")))?;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if n == 0 {
+        return Err(DaemonProbeError::DeviceError(
+            "Empty shell reply from device".to_string(),
+        ));
+    }
+    Ok(round_tenth(elapsed_ms))
+}
+
+fn probe_wifi_tcp_rtt_ms(serial: &str) -> Option<f64> {
+    let addr_str = extract_wifi_socket_addr(serial)?;
+    let sock_addr: SocketAddr = addr_str.parse().ok()?;
+    let t0 = Instant::now();
+    let stream = TcpStream::connect_timeout(&sock_addr, Duration::from_millis(800)).ok()?;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    drop(stream);
+    Some(round_tenth(elapsed_ms))
+}
+
+/// Measure zero-spawn-overhead ADB transport RTT directly via local ADB daemon TCP (`127.0.0.1:5037`),
+/// plus pure TCP connect RTT for Wi-Fi (`ip:port`) serials, with timed `adb.exe` fallback only if
+/// the local ADB daemon isn't running yet.
+pub fn measure_device_latency(app: &AppHandle, serial: &str) -> Result<LatencySnapshot, String> {
+    let serial_trimmed = serial.trim();
+    let ts = now_ms();
+    if serial_trimmed.is_empty() {
+        return Ok(LatencySnapshot {
+            serial: String::new(),
+            rtt_ms: None,
+            tcp_rtt_ms: None,
+            timestamp: ts,
+            ok: false,
+            error: Some("Device serial is required".to_string()),
+        });
+    }
+
+    let tcp_rtt_ms = probe_wifi_tcp_rtt_ms(serial_trimmed);
+
+    match probe_adb_daemon_rtt_ms(serial_trimmed) {
+        Ok(rtt_ms) => Ok(LatencySnapshot {
+            serial: serial_trimmed.to_string(),
+            rtt_ms: Some(rtt_ms),
+            tcp_rtt_ms,
+            timestamp: now_ms(),
+            ok: true,
+            error: None,
+        }),
+        Err(DaemonProbeError::DeviceError(err)) => Ok(LatencySnapshot {
+            serial: serial_trimmed.to_string(),
+            rtt_ms: None,
+            tcp_rtt_ms,
+            timestamp: now_ms(),
+            ok: false,
+            error: Some(err),
+        }),
+        Err(DaemonProbeError::DaemonUnavailable) => {
+            // Daemon not running yet: fallback once to timed adb.exe (which also starts the daemon)
+            let t0 = Instant::now();
+            match run_adb(app, &["-s", serial_trimmed, "shell", "echo", "1"]) {
+                Ok(out) if out.success => {
+                    let fallback_ms = round_tenth(t0.elapsed().as_secs_f64() * 1000.0);
+                    Ok(LatencySnapshot {
+                        serial: serial_trimmed.to_string(),
+                        rtt_ms: Some(fallback_ms),
+                        tcp_rtt_ms,
+                        timestamp: now_ms(),
+                        ok: true,
+                        error: None,
+                    })
+                }
+                Ok(out) => Ok(LatencySnapshot {
+                    serial: serial_trimmed.to_string(),
+                    rtt_ms: None,
+                    tcp_rtt_ms,
+                    timestamp: now_ms(),
+                    ok: false,
+                    error: Some(out.combined()),
+                }),
+                Err(err) => Ok(LatencySnapshot {
+                    serial: serial_trimmed.to_string(),
+                    rtt_ms: None,
+                    tcp_rtt_ms,
+                    timestamp: now_ms(),
+                    ok: false,
+                    error: Some(err),
+                }),
+            }
+        }
+    }
 }

@@ -10,11 +10,15 @@ import {
   Package,
   Pencil,
   Plus,
+  RotateCcw,
   Save,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { getPresetDisplayText } from '../../data/presets';
+import {
+  getPresetDisplayText,
+  isPresetModifiedFromBuiltin,
+} from '../../data/presets';
 import { resolveUiLang, t } from '../../lib/i18n';
 import type { Language, Preset, TransferRecord } from '../../types';
 import { GlassSheetModal, OptionGroup, OptionRow } from '../ui/Controls';
@@ -36,6 +40,7 @@ interface ToolsPresetsViewProps {
   onOpenScreenshotDir: () => void;
   onTakeScreenshot: () => Promise<void>;
   onApplyPreset: (id: string) => void;
+  onResetBuiltinPreset: (id: string) => void;
   onCreatePreset: (name: string, description: string, fromCurrent: boolean) => void;
   onOverwritePreset: (id: string) => void;
   onDuplicatePreset: (id: string) => void;
@@ -75,6 +80,7 @@ export function ToolsPresetsView({
   onOpenScreenshotDir,
   onTakeScreenshot,
   onApplyPreset,
+  onResetBuiltinPreset,
   onCreatePreset,
   onOverwritePreset,
   onDuplicatePreset,
@@ -288,6 +294,7 @@ export function ToolsPresetsView({
       >
         {presets.map((preset) => {
           const isActive = preset.id === activePresetId;
+          const isModifiedBuiltin = isPresetModifiedFromBuiltin(preset);
           const { name: title, description: desc } = getPresetDisplayText(
             preset,
             uiLang
@@ -315,6 +322,11 @@ export function ToolsPresetsView({
                         ? t(lang, 'presetBuiltinBadge')
                         : t(lang, 'presetCustomBadge')}
                     </span>
+                    {isModifiedBuiltin && (
+                      <span className="chip badge-orange">
+                        {t(lang, 'presetModifiedBadge')}
+                      </span>
+                    )}
                     {isActive && (
                       <span className="chip badge-green">
                         <Check size={11} strokeWidth={2.4} />
@@ -339,6 +351,18 @@ export function ToolsPresetsView({
                     onClick={() => onApplyPreset(preset.id)}
                   >
                     <span>{t(lang, 'presetApply')}</span>
+                  </button>
+                )}
+                {preset.builtin && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!isModifiedBuiltin}
+                    title={t(lang, 'presetResetDefault')}
+                    onClick={() => onResetBuiltinPreset(preset.id)}
+                  >
+                    <RotateCcw size={12} strokeWidth={1.9} />
+                    <span>{t(lang, 'presetResetDefault')}</span>
                   </button>
                 )}
                 {!preset.builtin && (
