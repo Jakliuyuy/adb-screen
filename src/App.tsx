@@ -1048,10 +1048,14 @@ export function App() {
               <MediaView
                 lang={lang}
                 options={options}
+                showTitlebarOverlay={config.showTitlebarOverlay}
                 recordDir={config.recordDir}
                 defaultRecordDir={appInfo?.defaultRecordDir ?? ''}
                 hasTargetDevice={Boolean(targetDevice && targetDevice.state === 'device')}
                 onUpdateOptions={updateOptions}
+                onUpdateShowTitlebarOverlay={(v) =>
+                  updateConfig((prev) => ({ ...prev, showTitlebarOverlay: v }), true)
+                }
                 onUpdateRecordDir={(dir) =>
                   updateConfig((prev) => ({ ...prev, recordDir: dir }))
                 }

@@ -6,7 +6,7 @@ use crate::{perform_clean_quit, AppState};
 use adb_screen_core::{
     build_scrcpy_command_args, strip_verbatim_prefix, ActionResult, AppConfig, AppInfo, CameraList,
     DeviceApp, DeviceInfo, DisplayList, EncoderList, LatencySnapshot, ScrcpyOptions, SessionInfo,
-    StartSessionRequest, APP_VERSION, SCRCPY_VERSION,
+    SessionMetricsEvent, StartSessionRequest, APP_VERSION, SCRCPY_VERSION,
 };
 use std::fs;
 use std::path::Path;
@@ -47,7 +47,11 @@ pub fn load_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
-pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<(), String> {
+pub fn save_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: AppConfig,
+) -> Result<(), String> {
     let default_rec = state
         .storage_paths
         .default_record_dir
@@ -59,9 +63,13 @@ pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<(), 
         .to_string_lossy()
         .to_string();
     let normalized = config.normalize(&default_rec, &default_shot);
+    let hide_overlays = !normalized.show_titlebar_overlay;
     save_config_to_disk(&state.storage_paths, &normalized)?;
     if let Ok(mut guard) = state.config.lock() {
         *guard = normalized;
+    }
+    if hide_overlays {
+        state.sessions.stop_all_overlays(&app);
     }
     Ok(())
 }
@@ -189,7 +197,20 @@ pub fn start_scrcpy_session(
     state: State<'_, AppState>,
     req: StartSessionRequest,
 ) -> Result<SessionInfo, String> {
-    state.sessions.start_session(&app, req)
+    let show_overlay = state
+        .config
+        .lock()
+        .map(|cfg| cfg.show_titlebar_overlay)
+        .unwrap_or(true);
+    state.sessions.start_session(&app, req, show_overlay)
+}
+
+#[tauri::command]
+pub fn get_session_metrics_snapshot(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<SessionMetricsEvent>, String> {
+    state.sessions.get_metrics_snapshot(&session_id)
 }
 
 #[tauri::command]

@@ -24,10 +24,12 @@ import {
 interface MediaViewProps {
   lang: Language;
   options: ScrcpyOptions;
+  showTitlebarOverlay: boolean;
   recordDir: string;
   defaultRecordDir: string;
   hasTargetDevice: boolean;
   onUpdateOptions: (patch: Partial<ScrcpyOptions>) => void;
+  onUpdateShowTitlebarOverlay: (v: boolean) => void;
   onUpdateRecordDir: (dir: string) => void;
   onPickRecordDir: () => void;
   onOpenRecordDir: () => void;
@@ -54,10 +56,12 @@ const ORIENTATIONS = ['', '0', '90', '180', '270', 'flip0', 'flip90', 'flip180',
 export function MediaView({
   lang,
   options,
+  showTitlebarOverlay,
   recordDir,
   defaultRecordDir,
   hasTargetDevice,
   onUpdateOptions,
+  onUpdateShowTitlebarOverlay,
   onUpdateRecordDir,
   onPickRecordDir,
   onOpenRecordDir,
@@ -432,6 +436,17 @@ export function MediaView({
             disabled={videoDisabled || options.noVideoPlayback}
             label={t(lang, 'printFps')}
             onChange={(v) => onUpdateOptions({ printFps: v })}
+          />
+        </OptionRow>
+
+        <OptionRow
+          title={t(lang, 'showTitlebarOverlay')}
+          description={t(lang, 'showTitlebarOverlayDesc')}
+        >
+          <AppleSwitch
+            checked={showTitlebarOverlay}
+            label={t(lang, 'showTitlebarOverlay')}
+            onChange={onUpdateShowTitlebarOverlay}
           />
         </OptionRow>
       </OptionGroup>

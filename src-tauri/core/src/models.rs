@@ -2,7 +2,7 @@ use crate::paths::strip_verbatim_prefix;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_VERSION: &str = "1.0.2";
+pub const APP_VERSION: &str = "1.0.3";
 pub const SCRCPY_VERSION: &str = "5.0.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub struct AppConfig {
     pub close_to_tray: bool,
     #[serde(default = "default_true")]
     pub keep_adb_on_exit: bool,
+    #[serde(default = "default_true")]
+    pub show_titlebar_overlay: bool,
     #[serde(default)]
     pub record_dir: String,
     #[serde(default)]
@@ -53,6 +55,7 @@ impl Default for AppConfig {
             theme: default_theme(),
             close_to_tray: true,
             keep_adb_on_exit: true,
+            show_titlebar_overlay: true,
             record_dir: String::new(),
             screenshot_dir: String::new(),
             push_target: default_push_target(),
@@ -696,6 +699,7 @@ mod tests {
 
         assert!(json.contains("\"closeToTray\":true"));
         assert!(json.contains("\"keepAdbOnExit\":true"));
+        assert!(json.contains("\"showTitlebarOverlay\":true"));
         assert!(json.contains("\"activePresetId\":\"balanced\""));
         assert!(json.contains("\"wifiHistory\":[]"));
         assert!(json.contains("\"videoEnabled\":true"));
@@ -715,6 +719,7 @@ mod tests {
         assert_eq!(cfg.language, "en-US");
         assert!(!cfg.close_to_tray);
         assert!(cfg.keep_adb_on_exit);
+        assert!(cfg.show_titlebar_overlay);
         assert_eq!(cfg.push_target, "/sdcard/Download/");
         assert_eq!(cfg.presets.len(), 5);
 

@@ -130,6 +130,7 @@ export interface AppConfig {
   theme: ThemeMode;
   closeToTray: boolean;
   keepAdbOnExit: boolean;
+  showTitlebarOverlay: boolean;
   recordDir: string;
   screenshotDir: string;
   pushTarget: string;

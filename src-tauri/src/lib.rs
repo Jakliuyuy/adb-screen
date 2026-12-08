@@ -2,6 +2,7 @@ pub mod adb;
 pub mod binaries;
 pub mod commands;
 pub mod config;
+pub mod overlay;
 pub mod scrcpy;
 pub mod tray;
 
@@ -100,6 +101,7 @@ pub fn run() {
             commands::measure_device_latency,
             commands::build_scrcpy_args,
             commands::start_scrcpy_session,
+            commands::get_session_metrics_snapshot,
             commands::stop_scrcpy_session,
             commands::stop_all_sessions,
             commands::list_sessions,

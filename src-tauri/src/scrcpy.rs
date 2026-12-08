@@ -1,5 +1,6 @@
 use crate::adb;
 use crate::binaries::{new_scrcpy_command, resolve_binaries};
+use crate::overlay;
 use adb_screen_core::{
     build_scrcpy_command_args, estimate_end_to_end_latency_ms, format_command_preview,
     parse_scrcpy_apps, parse_scrcpy_cameras, parse_scrcpy_displays, parse_scrcpy_encoders,
@@ -63,6 +64,7 @@ fn emit_metrics(
     session_id: &str,
     serial: Option<&str>,
     telemetry: &SessionTelemetry,
+    latest_metrics: &Arc<Mutex<Option<SessionMetricsEvent>>>,
 ) {
     let estimated = estimate_end_to_end_latency_ms(
         telemetry.rtt_ms,
@@ -81,6 +83,9 @@ fn emit_metrics(
         audio_buffer_ms: telemetry.audio_buffer_ms,
         estimated_end_to_end_ms: estimated,
     };
+    if let Ok(mut slot) = latest_metrics.lock() {
+        *slot = Some(payload.clone());
+    }
     let _ = app.emit("session-metrics", payload);
 }
 
@@ -88,6 +93,8 @@ struct ManagedSession {
     info: SessionInfo,
     child: Arc<Mutex<Option<Child>>>,
     finalized: Arc<AtomicBool>,
+    overlay_stop: Arc<AtomicBool>,
+    latest_metrics: Arc<Mutex<Option<SessionMetricsEvent>>>,
 }
 
 #[derive(Default)]
@@ -100,11 +107,13 @@ impl SessionManager {
         Self::default()
     }
 
-    /// Spawn a new `scrcpy.exe` session with live stdout/stderr streaming and exit monitoring.
+    /// Spawn a new `scrcpy.exe` session with live stdout/stderr streaming, telemetry,
+    /// optional native Win32 titlebar overlay, and exit monitoring.
     pub fn start_session(
         &self,
         app: &AppHandle,
         req: StartSessionRequest,
+        show_titlebar_overlay: bool,
     ) -> Result<SessionInfo, String> {
         let mut options = req.options.clone();
         if let Some(new_disp) = req.override_new_display {
@@ -185,6 +194,8 @@ impl SessionManager {
 
         let child_arc = Arc::new(Mutex::new(Some(child)));
         let finalized = Arc::new(AtomicBool::new(false));
+        let overlay_stop = Arc::new(AtomicBool::new(false));
+        let latest_metrics = Arc::new(Mutex::new(None));
         let telemetry = Arc::new(Mutex::new(SessionTelemetry {
             rtt_ms: None,
             tcp_rtt_ms: None,
@@ -213,6 +224,8 @@ impl SessionManager {
                     info: info.clone(),
                     child: Arc::clone(&child_arc),
                     finalized: Arc::clone(&finalized),
+                    overlay_stop: Arc::clone(&overlay_stop),
+                    latest_metrics: Arc::clone(&latest_metrics),
                 },
             );
         }
@@ -225,6 +238,25 @@ impl SessionManager {
         );
         emit_status(app, &info);
 
+        if show_titlebar_overlay
+            && !req.otg_mode
+            && options.video_enabled
+            && !options.no_video_playback
+        {
+            let fallback_title = if !options.window_title.trim().is_empty() {
+                options.window_title.trim().to_string()
+            } else {
+                info.device_label.clone()
+            };
+            overlay::spawn_titlebar_overlay(
+                app.clone(),
+                session_id.clone(),
+                pid,
+                fallback_title,
+                Arc::clone(&overlay_stop),
+            );
+        }
+
         if let Some(out) = stdout {
             spawn_pipe_reader(
                 app.clone(),
@@ -233,6 +265,7 @@ impl SessionManager {
                 "stdout",
                 out,
                 Arc::clone(&telemetry),
+                Arc::clone(&latest_metrics),
             );
         }
         if let Some(err) = stderr {
@@ -243,6 +276,7 @@ impl SessionManager {
                 "stderr",
                 err,
                 Arc::clone(&telemetry),
+                Arc::clone(&latest_metrics),
             );
         }
 
@@ -253,6 +287,7 @@ impl SessionManager {
                 let metrics_id = session_id.clone();
                 let metrics_finalized = Arc::clone(&finalized);
                 let metrics_telemetry = Arc::clone(&telemetry);
+                let metrics_cache = Arc::clone(&latest_metrics);
                 let _ = thread::Builder::new()
                     .name(format!("scrcpy-metrics-{seq}"))
                     .spawn(move || {
@@ -291,6 +326,7 @@ impl SessionManager {
                                             &metrics_id,
                                             Some(&target_serial),
                                             &t,
+                                            &metrics_cache,
                                         );
                                     }
                                 }
@@ -314,6 +350,7 @@ impl SessionManager {
         let wait_id = session_id.clone();
         let wait_child = Arc::clone(&child_arc);
         let wait_finalized = Arc::clone(&finalized);
+        let wait_overlay_stop = Arc::clone(&overlay_stop);
 
         let _ = thread::Builder::new()
             .name(format!("scrcpy-wait-{seq}"))
@@ -342,6 +379,7 @@ impl SessionManager {
                 };
 
                 if let Some(code) = exit_outcome {
+                    overlay::stop_overlay(&app_wait, &wait_overlay_stop, &wait_id);
                     if !wait_finalized.swap(true, Ordering::SeqCst) {
                         let updated = {
                             if let Ok(mut guard) = sessions_arc.lock() {
@@ -390,16 +428,22 @@ impl SessionManager {
                 .sessions
                 .lock()
                 .map_err(|_| "Session registry lock poisoned".to_string())?;
-            guard
-                .get(session_id)
-                .map(|m| (Arc::clone(&m.child), Arc::clone(&m.finalized)))
+            guard.get(session_id).map(|m| {
+                (
+                    Arc::clone(&m.child),
+                    Arc::clone(&m.finalized),
+                    Arc::clone(&m.overlay_stop),
+                )
+            })
         };
 
-        let Some((child_arc, finalized)) = targets else {
+        let Some((child_arc, finalized, overlay_stop)) = targets else {
             return Ok(ActionResult::err(format!(
                 "Session `{session_id}` not found"
             )));
         };
+
+        overlay::stop_overlay(app, &overlay_stop, session_id);
 
         let mut exit_code = None;
         let mut killed_running = false;
@@ -475,6 +519,45 @@ impl SessionManager {
         )
     }
 
+    /// Close any open titlebar overlay windows without stopping running scrcpy sessions.
+    pub fn stop_all_overlays(&self, app: &AppHandle) {
+        let items: Vec<(String, Arc<AtomicBool>)> = {
+            match self.sessions.lock() {
+                Ok(guard) => guard
+                    .values()
+                    .map(|m| (m.info.id.clone(), Arc::clone(&m.overlay_stop)))
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        };
+        for (id, stop_flag) in items {
+            overlay::stop_overlay(app, &stop_flag, &id);
+        }
+    }
+
+    /// Return the latest cached telemetry snapshot for a session (used by late-mounting overlays).
+    pub fn get_metrics_snapshot(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionMetricsEvent>, String> {
+        let cache_arc = {
+            let guard = self
+                .sessions
+                .lock()
+                .map_err(|_| "Session registry lock poisoned".to_string())?;
+            guard
+                .get(session_id)
+                .map(|m| Arc::clone(&m.latest_metrics))
+        };
+        let Some(cache) = cache_arc else {
+            return Ok(None);
+        };
+        let guard = cache
+            .lock()
+            .map_err(|_| "Metrics cache lock poisoned".to_string())?;
+        Ok(guard.clone())
+    }
+
     /// Return all known sessions (running and recently exited), ordered newest first.
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>, String> {
         let guard = self
@@ -494,6 +577,7 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
     stream: &'static str,
     pipe: R,
     telemetry: Arc<Mutex<SessionTelemetry>>,
+    latest_metrics: Arc<Mutex<Option<SessionMetricsEvent>>>,
 ) {
     let _ = thread::Builder::new()
         .name(format!("scrcpy-{stream}"))
@@ -521,7 +605,13 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
                                     }
                                 };
                                 if let Some(t) = snapshot {
-                                    emit_metrics(&app, &session_id, serial.as_deref(), &t);
+                                    emit_metrics(
+                                        &app,
+                                        &session_id,
+                                        serial.as_deref(),
+                                        &t,
+                                        &latest_metrics,
+                                    );
                                 }
                             }
                         }

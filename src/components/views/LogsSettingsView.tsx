@@ -295,6 +295,17 @@ export function LogsSettingsView({
           />
         </OptionRow>
 
+        <OptionRow
+          title={t(lang, 'showTitlebarOverlay')}
+          description={t(lang, 'showTitlebarOverlayDesc')}
+        >
+          <AppleSwitch
+            checked={config.showTitlebarOverlay}
+            label={t(lang, 'showTitlebarOverlay')}
+            onChange={(v) => onUpdateConfig({ showTitlebarOverlay: v })}
+          />
+        </OptionRow>
+
         <OptionRow title={t(lang, 'appearanceLabel')}>
           <SegmentedControl<ThemeMode>
             value={config.theme}

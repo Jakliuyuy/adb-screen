@@ -255,6 +255,7 @@ export function createDefaultConfig(): AppConfig {
     theme: 'system',
     closeToTray: true,
     keepAdbOnExit: true,
+    showTitlebarOverlay: true,
     recordDir: '',
     screenshotDir: '',
     pushTarget: '/sdcard/Download/',
@@ -301,6 +302,8 @@ export function normalizeConfig(raw: Partial<AppConfig> | null | undefined): App
         : 'system',
     closeToTray: typeof raw.closeToTray === 'boolean' ? raw.closeToTray : true,
     keepAdbOnExit: typeof raw.keepAdbOnExit === 'boolean' ? raw.keepAdbOnExit : true,
+    showTitlebarOverlay:
+      typeof raw.showTitlebarOverlay === 'boolean' ? raw.showTitlebarOverlay : true,
     recordDir: typeof raw.recordDir === 'string' ? raw.recordDir : '',
     screenshotDir: typeof raw.screenshotDir === 'string' ? raw.screenshotDir : '',
     pushTarget:

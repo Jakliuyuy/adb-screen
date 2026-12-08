@@ -41,15 +41,50 @@ const mockListeners = {
 };
 
 let mockMetricsTimer: number | null = null;
+const mockOverlaySessionIds = new Set<string>();
+
+function createMockOverlayMetrics(sessionId: string, now: number): SessionMetricsEvent {
+  const isHigh = sessionId.includes('high');
+  const isWifi = sessionId.includes('wifi');
+  const rttMs = isHigh
+    ? Number((64.2 + (Math.random() - 0.5) * 10.0).toFixed(1))
+    : isWifi
+      ? Number((26.4 + (Math.random() - 0.5) * 8.0).toFixed(1))
+      : Number((14.2 + (Math.random() - 0.5) * 4.5).toFixed(1));
+  const tcpRttMs = isWifi
+    ? Number(Math.max(3.2, rttMs * 0.45).toFixed(1))
+    : null;
+  const fps = isHigh
+    ? Number((47.8 + (Math.random() - 0.5) * 3.0).toFixed(1))
+    : Number((58.5 + (Math.random() - 0.5) * 3.0).toFixed(1));
+  const skippedFrames = isHigh ? 2 : isWifi ? 2 : 0;
+  const estimatedEndToEndMs = Number(
+    (rttMs / 2 + 1000 / Math.max(fps, 1) + 12).toFixed(1)
+  );
+  return {
+    sessionId,
+    serial: isWifi || isHigh ? '192.168.1.108:5555' : '24091RKB5C',
+    timestamp: now,
+    rttMs,
+    tcpRttMs,
+    fps,
+    skippedFrames,
+    videoBufferMs: 0,
+    audioBufferMs: 50,
+    estimatedEndToEndMs,
+  };
+}
 
 function ensureMockMetricsTicker() {
   if (mockMetricsTimer !== null || typeof window === 'undefined') return;
   mockMetricsTimer = window.setInterval(() => {
     if (mockListeners.metrics.size === 0) return;
     const now = Date.now();
+    const emitted = new Set<string>();
     mockSessions
       .filter((s) => s.status === 'running')
       .forEach((s) => {
+        emitted.add(s.id);
         const dev = mockDevices.find((d) => d.serial === s.serial);
         const isWifi = dev?.transport === 'wifi';
         const rttMs = isWifi
@@ -80,6 +115,11 @@ function ensureMockMetricsTicker() {
         };
         mockListeners.metrics.forEach((cb) => cb(ev));
       });
+    mockOverlaySessionIds.forEach((sid) => {
+      if (emitted.has(sid)) return;
+      const ev = createMockOverlayMetrics(sid, now);
+      mockListeners.metrics.forEach((cb) => cb(ev));
+    });
   }, 1500);
 }
 
@@ -280,7 +320,7 @@ export const api = {
   async getAppInfo(): Promise<AppInfo> {
     if (!isTauriRuntime()) {
       return {
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         scrcpyVersion: '5.0.1',
         isPortable: true,
         configPath: 'D:\\Tools\\ADB-Screen\\data\\config.json',
@@ -583,6 +623,36 @@ export const api = {
       return [...mockSessions];
     }
     return invoke<SessionInfo[]>('list_sessions');
+  },
+
+  async getSessionMetricsSnapshot(
+    sessionId: string
+  ): Promise<SessionMetricsEvent | null> {
+    if (!isTauriRuntime()) {
+      if (sessionId.includes('warming')) return null;
+      mockOverlaySessionIds.add(sessionId);
+      const initial = getInitialMockSessionMetrics().latest[sessionId];
+      if (initial) return initial;
+      return {
+        sessionId,
+        serial: sessionId.includes('wifi') ? '192.168.1.108:5555' : '24091RKB5C',
+        timestamp: Date.now(),
+        rttMs: sessionId.includes('high') ? 64.2 : sessionId.includes('wifi') ? 24.6 : 12.4,
+        tcpRttMs: sessionId.includes('wifi') ? 9.8 : null,
+        fps: sessionId.includes('high') ? 47.5 : 59.6,
+        skippedFrames: sessionId.includes('wifi') || sessionId.includes('high') ? 2 : 0,
+        videoBufferMs: 0,
+        audioBufferMs: 50,
+        estimatedEndToEndMs: sessionId.includes('high')
+          ? 65.1
+          : sessionId.includes('wifi')
+            ? 41.1
+            : 35.0,
+      };
+    }
+    return invoke<SessionMetricsEvent | null>('get_session_metrics_snapshot', {
+      sessionId,
+    });
   },
 
   async listDeviceApps(serial: string): Promise<DeviceApp[]> {

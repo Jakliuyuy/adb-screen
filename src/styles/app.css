@@ -1402,3 +1402,152 @@
     padding: 0 20px 112px 20px;
   }
 }
+
+/* ============================================================================
+   Secondary Native Titlebar Telemetry Overlay Window (?overlay=<sessionId>)
+   100% transparent WebView2 DirectComposition canvas + click-through capsule
+   ========================================================================== */
+
+html.overlay-mode,
+html.overlay-mode body,
+html.overlay-mode #root {
+  background: transparent !important;
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+html.overlay-mode body::before {
+  display: none !important;
+}
+
+.overlay-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.overlay-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  max-width: 100%;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  background: rgba(245, 246, 250, 0.88);
+  border: 0.5px solid rgba(60, 60, 67, 0.16);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.90),
+    0 1px 4px rgba(0, 0, 0, 0.08);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--label);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not(.light) .overlay-capsule {
+    background: rgba(34, 34, 40, 0.86);
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow:
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.18),
+      0 1px 6px rgba(0, 0, 0, 0.36);
+  }
+}
+
+:root[data-theme='dark'] .overlay-capsule,
+:root.dark .overlay-capsule {
+  background: rgba(34, 34, 40, 0.86);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.18),
+    0 1px 6px rgba(0, 0, 0, 0.36);
+}
+
+.overlay-capsule.tier-compact {
+  gap: 3px;
+  padding: 0 5.5px;
+  font-size: 11px;
+}
+
+.overlay-capsule.tier-ultra {
+  gap: 4px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.overlay-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  flex-shrink: 0;
+}
+.overlay-dot.green   { background: var(--sys-green); }
+.overlay-dot.orange  { background: var(--sys-orange); }
+.overlay-dot.red     { background: var(--sys-red); }
+.overlay-dot.neutral { background: var(--label-3); }
+
+.overlay-dot.is-pulsing {
+  animation: overlayPulse 1.3s ease-in-out infinite;
+}
+
+@keyframes overlayPulse {
+  0%, 100% { opacity: 0.45; }
+  50%      { opacity: 1; }
+}
+
+.overlay-val {
+  color: var(--label);
+  flex-shrink: 0;
+}
+.overlay-val.tone-green  { color: var(--sys-green); }
+.overlay-val.tone-orange { color: var(--sys-orange); }
+.overlay-val.tone-red    { color: var(--sys-red); }
+
+.overlay-fps {
+  color: var(--label);
+}
+
+.overlay-sep {
+  color: var(--label-3);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.overlay-skip {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 4.5px;
+  border-radius: var(--r-pill);
+  background: var(--sys-orange-soft);
+  color: var(--sys-orange);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.overlay-warming {
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.overlay-spark {
+  display: block;
+  flex-shrink: 0;
+  margin-left: 1px;
+}

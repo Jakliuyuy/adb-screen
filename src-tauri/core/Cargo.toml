@@ -1,6 +1,6 @@
 [package]
 name = "adb-screen-core"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 description = "Core pure-Rust models, scrcpy v5.0.1 CLI builder, and ADB/scrcpy parsers for ADB Screen"
 

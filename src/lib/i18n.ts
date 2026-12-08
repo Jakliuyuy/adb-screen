@@ -151,6 +151,8 @@ const dict = {
     noDownsizeOnErrorDesc: '--no-downsize-on-error',
     printFps: '实时帧率与延迟监控 (--print-fps)',
     printFpsDesc: '在设备中心与标题栏实时显示帧率、跳帧数及估算画面延迟',
+    showTitlebarOverlay: '投屏窗口标题栏悬浮延迟与曲线',
+    showTitlebarOverlayDesc: '在 scrcpy 原生窗口标题栏右侧嵌入彩色实时延迟、帧率与曲线条（穿透不挡点击）',
 
     audioSection: '音频传输',
     enableAudio: '启用音频',
@@ -495,6 +497,8 @@ const dict = {
     noDownsizeOnErrorDesc: '--no-downsize-on-error',
     printFps: 'Live FPS & latency telemetry (--print-fps)',
     printFpsDesc: 'Streams live frame rate, skipped frames, and estimated display latency',
+    showTitlebarOverlay: 'Floating latency overlay on mirror titlebar',
+    showTitlebarOverlayDesc: 'Pins a click-through colored RTT, FPS, and sparkline strip onto the scrcpy window titlebar',
 
     audioSection: 'Audio',
     enableAudio: 'Enable audio',

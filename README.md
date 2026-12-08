@@ -22,7 +22,7 @@
   - 原生文件拖放与选择：`.apk` 自动安装 (`adb install -r`)，其他文件推送到自定义目录（默认 `/sdcard/Download/`）。
   - 一键无损 PNG 截屏 (`adb exec-out screencap -p`) 并直接打开保存目录。
   - 5 套内置预设（*均衡日常*、*高帧游戏 120fps*、*低延迟办公*、*弹性桌面虚拟屏*、*省流无线*）及完整自定义预设管理。
-  - 实时分离流式日志 (`stdout / stderr / system`)、实时连接延迟 (ADB RTT) 与帧率 (`--print-fps`) 监控、估算画面延迟趋势图及底部实时命令预览栏。
+  - 实时分离流式日志 (`stdout / stderr / system`)、实时连接延迟 (ADB RTT) 与帧率 (`--print-fps`) 监控、投屏窗口标题栏悬浮彩色延迟与曲线条，以及底部实时命令预览栏。
 - **无黑窗 & 系统托盘 / Zero Console Flash & System Tray**
   - Windows 下所有 `adb.exe` / `scrcpy.exe` 子进程统一启用 `CREATE_NO_WINDOW (0x08000000)`，杜绝命令行黑框闪烁。
   - 支持关闭窗口最小化到托盘、托盘快速投屏/一键停止全部会话，真实退出时自动清理所有由本软件启动的 `scrcpy.exe` 子进程，并按配置决定是否保留 ADB 守护进程（默认保留）。
@@ -35,8 +35,8 @@ ADB Screen 提供两种开箱即用的 Windows x64 分发形态（均内置完�
 
 | 分发形态 / Mode | 产物文件 / Artifact | 判定方式 / Detection | 配置与媒体存储位置 / Storage Path |
 | --- | --- | --- | --- |
-| **NSIS 安装版 / Installer** | `ADB-Screen_1.0.2_x64-setup.exe` | 无 `portable.flag` | `%APPDATA%\com.adbscreen.app\config.json`<br>`Videos\ADB Screen` & `Pictures\ADB Screen` |
-| **绿色便携版 / Portable** | `ADB-Screen_1.0.2_win64-portable.zip` | 同目录存在 `portable.flag` | `<程序目录>\data\config.json`<br>`<程序目录>\data\recordings` & `screenshots` |
+| **NSIS 安装版 / Installer** | `ADB-Screen_1.0.3_x64-setup.exe` | 无 `portable.flag` | `%APPDATA%\com.adbscreen.app\config.json`<br>`Videos\ADB Screen` & `Pictures\ADB Screen` |
+| **绿色便携版 / Portable** | `ADB-Screen_1.0.3_win64-portable.zip` | 同目录存在 `portable.flag` | `<程序目录>\data\config.json`<br>`<程序目录>\data\recordings` & `screenshots` |
 
 ---
 
