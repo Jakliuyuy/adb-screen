@@ -1,0 +1,63 @@
+use adb_screen_core::{resolve_storage_paths, AppConfig, StoragePaths};
+use std::fs;
+use std::path::PathBuf;
+use tauri::{AppHandle, Manager};
+
+/// Resolve Portable vs Installed storage paths for the running application.
+pub fn resolve_app_storage_paths(app: &AppHandle) -> StoragePaths {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from));
+    let app_config_dir = app.path().app_config_dir().ok();
+    let video_dir = app.path().video_dir().ok();
+    let picture_dir = app.path().picture_dir().ok();
+
+    resolve_storage_paths(
+        exe_dir.as_deref(),
+        app_config_dir.as_deref(),
+        video_dir.as_deref(),
+        picture_dir.as_deref(),
+    )
+}
+
+/// Load `config.json` from disk, falling back cleanly to normalized defaults if missing or corrupt.
+pub fn load_config_from_disk(paths: &StoragePaths) -> AppConfig {
+    let default_rec = paths.default_record_dir.to_string_lossy().to_string();
+    let default_shot = paths.default_screenshot_dir.to_string_lossy().to_string();
+
+    if paths.config_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&paths.config_path) {
+            if let Ok(parsed) = serde_json::from_str::<AppConfig>(&raw) {
+                return parsed.normalize(&default_rec, &default_shot);
+            }
+        }
+    }
+
+    let cfg = AppConfig::default_with_dirs(default_rec, default_shot);
+    // Best-effort initial write so the config path exists immediately
+    let _ = save_config_to_disk(paths, &cfg);
+    cfg
+}
+
+/// Persist `config.json` safely with parent directory creation and atomic temp-file replacement.
+pub fn save_config_to_disk(paths: &StoragePaths, config: &AppConfig) -> Result<(), String> {
+    if let Some(parent) = paths.config_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create config directory {}: {e}", parent.display()))?;
+    }
+
+    let payload = serde_json::to_string_pretty(config)
+        .map_err(|e| format!("Failed to serialize config: {e}"))?;
+
+    let tmp_path = paths.config_path.with_extension("json.tmp");
+    fs::write(&tmp_path, payload.as_bytes())
+        .map_err(|e| format!("Failed to write temp config {}: {e}", tmp_path.display()))?;
+
+    if fs::rename(&tmp_path, &paths.config_path).is_err() {
+        fs::write(&paths.config_path, payload.as_bytes())
+            .map_err(|e| format!("Failed to write config {}: {e}", paths.config_path.display()))?;
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    Ok(())
+}

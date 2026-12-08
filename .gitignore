@@ -1,0 +1,31 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/core/target/
+src-tauri/gen/
+
+# Official scrcpy v5.0.1 binaries (downloaded via scripts/prepare-scrcpy.ps1)
+src-tauri/resources/scrcpy/*
+!src-tauri/resources/scrcpy/.gitkeep
+scrcpy-win64-v5.0.1/
+scrcpy-win64-v5.0.1.zip
+
+# CI / Release staging
+release-artifacts/
+portable-stage/
+
+# Logs & Environment
+*.log
+npm-debug.log*
+.env
+.env.local
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
