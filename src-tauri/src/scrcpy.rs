@@ -1,8 +1,9 @@
 use crate::binaries::{new_scrcpy_command, resolve_binaries};
 use adb_screen_core::{
     build_scrcpy_command_args, format_command_preview, parse_scrcpy_apps, parse_scrcpy_cameras,
-    parse_scrcpy_displays, parse_scrcpy_encoders, ActionResult, CameraList, DeviceApp, DisplayList,
-    EncoderList, SessionInfo, SessionLogEvent, SessionStatusEvent, StartSessionRequest,
+    parse_scrcpy_displays, parse_scrcpy_encoders, strip_verbatim_prefix, ActionResult, CameraList,
+    DeviceApp, DisplayList, EncoderList, SessionInfo, SessionLogEvent, SessionStatusEvent,
+    StartSessionRequest,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -86,10 +87,11 @@ impl SessionManager {
             req.device_label.trim().to_string()
         };
 
+        let clean_record_dir = strip_verbatim_prefix(&req.record_dir);
         let built = build_scrcpy_command_args(
             req.serial.as_deref(),
             &options,
-            &req.record_dir,
+            &clean_record_dir,
             Some(&label),
             req.otg_mode,
             req.override_start_app.as_deref(),

@@ -1,16 +1,28 @@
-use adb_screen_core::{resolve_storage_paths, AppConfig, StoragePaths};
+use adb_screen_core::{normalize_win_path, resolve_storage_paths, AppConfig, StoragePaths};
 use std::fs;
-use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
-/// Resolve Portable vs Installed storage paths for the running application.
+/// Resolve Portable vs Installed storage paths for the running application,
+/// stripping any Windows `\\?\` verbatim prefixes.
 pub fn resolve_app_storage_paths(app: &AppHandle) -> StoragePaths {
     let exe_dir = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(PathBuf::from));
-    let app_config_dir = app.path().app_config_dir().ok();
-    let video_dir = app.path().video_dir().ok();
-    let picture_dir = app.path().picture_dir().ok();
+        .and_then(|p| p.parent().map(normalize_win_path));
+    let app_config_dir = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .map(|p| normalize_win_path(&p));
+    let video_dir = app
+        .path()
+        .video_dir()
+        .ok()
+        .map(|p| normalize_win_path(&p));
+    let picture_dir = app
+        .path()
+        .picture_dir()
+        .ok()
+        .map(|p| normalize_win_path(&p));
 
     resolve_storage_paths(
         exe_dir.as_deref(),

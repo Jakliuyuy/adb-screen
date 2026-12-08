@@ -1,4 +1,5 @@
 use crate::models::ScrcpyOptions;
+use crate::paths::strip_verbatim_prefix;
 use chrono::Local;
 use std::path::PathBuf;
 
@@ -457,13 +458,14 @@ pub fn build_scrcpy_command_args(
             .map(ToString::to_string)
             .unwrap_or_else(|| Local::now().format("%Y%m%d_%H%M%S").to_string());
         let file_name = format!("scrcpy_{safe_label}_{ts}.{fmt}");
-        let base_dir = if record_dir.trim().is_empty() {
+        let clean_record_dir = strip_verbatim_prefix(record_dir.trim());
+        let base_dir = if clean_record_dir.is_empty() {
             PathBuf::from("recordings")
         } else {
-            PathBuf::from(record_dir.trim())
+            PathBuf::from(clean_record_dir)
         };
         let full_path = base_dir.join(file_name);
-        let path_str = full_path.to_string_lossy().to_string();
+        let path_str = strip_verbatim_prefix(&full_path.to_string_lossy());
         args.push(format!("--record={path_str}"));
         args.push(format!("--record-format={fmt}"));
         record_file = Some(path_str);
@@ -759,5 +761,29 @@ mod tests {
         assert!(!built.args.iter().any(|a| a.starts_with("--audio-bit-rate=")));
         assert!(built.args.contains(&"--no-video-playback".to_string()));
         assert!(!built.args.iter().any(|a| a.starts_with("--hwdec=")));
+    }
+
+    #[test]
+    fn recording_strips_windows_verbatim_prefix_with_chinese_and_spaces() {
+        let opts = ScrcpyOptions {
+            record_enabled: true,
+            record_format: "mp4".into(),
+            ..Default::default()
+        };
+        let built = build_scrcpy_command_args(
+            Some("ABC123"),
+            &opts,
+            r"\\?\D:\adb-投屏\ADB-Screen-win64 (1)\recordings",
+            Some("Pixel"),
+            false,
+            None,
+            Some("20261208_120000"),
+        )
+        .unwrap();
+
+        let rec = built.record_file.expect("record file");
+        assert!(!rec.starts_with(r"\\?\"));
+        assert!(rec.starts_with(r"D:\adb-投屏\ADB-Screen-win64 (1)\recordings"));
+        assert!(rec.ends_with("scrcpy_Pixel_20261208_120000.mp4"));
     }
 }

@@ -35,8 +35,8 @@ ADB Screen 提供两种开箱即用的 Windows x64 分发形态（均内置完�
 
 | 分发形态 / Mode | 产物文件 / Artifact | 判定方式 / Detection | 配置与媒体存储位置 / Storage Path |
 | --- | --- | --- | --- |
-| **NSIS 安装版 / Installer** | `ADB-Screen_1.0.0_x64-setup.exe` | 无 `portable.flag` | `%APPDATA%\com.adbscreen.app\config.json`<br>`Videos\ADB Screen` & `Pictures\ADB Screen` |
-| **绿色便携版 / Portable** | `ADB-Screen_1.0.0_win64-portable.zip` | 同目录存在 `portable.flag` | `<程序目录>\data\config.json`<br>`<程序目录>\data\recordings` & `screenshots` |
+| **NSIS 安装版 / Installer** | `ADB-Screen_1.0.1_x64-setup.exe` | 无 `portable.flag` | `%APPDATA%\com.adbscreen.app\config.json`<br>`Videos\ADB Screen` & `Pictures\ADB Screen` |
+| **绿色便携版 / Portable** | `ADB-Screen_1.0.1_win64-portable.zip` | 同目录存在 `portable.flag` | `<程序目录>\data\config.json`<br>`<程序目录>\data\recordings` & `screenshots` |
 
 ---
 

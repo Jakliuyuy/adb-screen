@@ -1,8 +1,8 @@
 use crate::binaries::{new_adb_command, resolve_binaries};
 use adb_screen_core::{
     is_adb_connect_success, is_adb_pair_success, merge_device_info, parse_adb_devices_l,
-    parse_device_shell_props, parse_wifi_ip_from_route, sanitize_filename_component, ActionResult,
-    DeviceInfo, DeviceShellProps,
+    parse_device_shell_props, parse_wifi_ip_from_route, sanitize_filename_component,
+    strip_verbatim_prefix, ActionResult, DeviceInfo, DeviceShellProps,
 };
 use chrono::Local;
 use std::fs;
@@ -225,15 +225,15 @@ pub fn disconnect(app: &AppHandle, address: &str) -> Result<ActionResult, String
 /// Install an APK onto a device (`adb -s <serial> install -r <apk_path>`).
 pub fn install_apk(app: &AppHandle, serial: &str, apk_path: &str) -> Result<ActionResult, String> {
     let serial = serial.trim();
-    let apk_path = apk_path.trim();
+    let apk_path = strip_verbatim_prefix(apk_path.trim());
     if serial.is_empty() {
         return Ok(ActionResult::err("No target device selected"));
     }
-    if !Path::new(apk_path).is_file() {
+    if !Path::new(&apk_path).is_file() {
         return Ok(ActionResult::err(format!("APK file not found: {apk_path}")));
     }
 
-    let out = run_adb(app, &["-s", serial, "install", "-r", apk_path])?;
+    let out = run_adb(app, &["-s", serial, "install", "-r", &apk_path])?;
     let combined = out.combined();
     if out.success && combined.contains("Success") {
         Ok(ActionResult::ok_with_data(
@@ -257,11 +257,11 @@ pub fn push_file(
     remote_dir: &str,
 ) -> Result<ActionResult, String> {
     let serial = serial.trim();
-    let local_path = local_path.trim();
+    let local_path = strip_verbatim_prefix(local_path.trim());
     if serial.is_empty() {
         return Ok(ActionResult::err("No target device selected"));
     }
-    if !Path::new(local_path).exists() {
+    if !Path::new(&local_path).exists() {
         return Ok(ActionResult::err(format!(
             "Local file not found: {local_path}"
         )));
@@ -272,7 +272,7 @@ pub fn push_file(
         remote_dir.trim()
     };
 
-    let out = run_adb(app, &["-s", serial, "push", local_path, remote])?;
+    let out = run_adb(app, &["-s", serial, "push", &local_path, remote])?;
     let combined = out.combined();
     if out.success {
         Ok(ActionResult::ok_with_data(
@@ -298,10 +298,11 @@ pub fn screenshot(app: &AppHandle, serial: &str, save_dir: &str) -> Result<Actio
     if serial.is_empty() {
         return Ok(ActionResult::err("No target device selected"));
     }
-    let dir_path = if save_dir.trim().is_empty() {
+    let clean_save_dir = strip_verbatim_prefix(save_dir.trim());
+    let dir_path = if clean_save_dir.is_empty() {
         PathBuf::from("screenshots")
     } else {
-        PathBuf::from(save_dir.trim())
+        PathBuf::from(clean_save_dir)
     };
     fs::create_dir_all(&dir_path).map_err(|e| {
         format!(

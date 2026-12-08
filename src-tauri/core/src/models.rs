@@ -1,7 +1,8 @@
+use crate::paths::strip_verbatim_prefix;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "1.0.1";
 pub const SCRCPY_VERSION: &str = "5.0.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -73,13 +74,15 @@ impl AppConfig {
     }
 
     /// Ensure essential defaults (built-in presets, media dirs, push target) are populated
-    /// when loading an older or partial config file.
+    /// when loading an older or partial config file, and strip any Windows `\\?\` verbatim prefixes.
     pub fn normalize(mut self, default_record_dir: &str, default_screenshot_dir: &str) -> Self {
-        if self.record_dir.trim().is_empty() {
-            self.record_dir = default_record_dir.to_string();
+        self.record_dir = strip_verbatim_prefix(self.record_dir.trim());
+        self.screenshot_dir = strip_verbatim_prefix(self.screenshot_dir.trim());
+        if self.record_dir.is_empty() {
+            self.record_dir = strip_verbatim_prefix(default_record_dir);
         }
-        if self.screenshot_dir.trim().is_empty() {
-            self.screenshot_dir = default_screenshot_dir.to_string();
+        if self.screenshot_dir.is_empty() {
+            self.screenshot_dir = strip_verbatim_prefix(default_screenshot_dir);
         }
         if self.push_target.trim().is_empty() {
             self.push_target = default_push_target();
@@ -682,6 +685,15 @@ mod tests {
         assert_eq!(normalized.record_dir, "/rec");
         assert_eq!(normalized.screenshot_dir, "/shot");
         assert_eq!(normalized.active_preset_id, "balanced");
+
+        let legacy = AppConfig {
+            record_dir: r"\\?\D:\adb-投屏\data\recordings".into(),
+            screenshot_dir: r"\\?\UNC\server\share\shots".into(),
+            ..Default::default()
+        }
+        .normalize("/rec", "/shot");
+        assert_eq!(legacy.record_dir, r"D:\adb-投屏\data\recordings");
+        assert_eq!(legacy.screenshot_dir, r"\\server\share\shots");
     }
 
     #[test]

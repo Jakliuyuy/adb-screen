@@ -4,9 +4,9 @@ use crate::config::save_config_to_disk;
 use crate::scrcpy;
 use crate::{perform_clean_quit, AppState};
 use adb_screen_core::{
-    build_scrcpy_command_args, ActionResult, AppConfig, AppInfo, CameraList, DeviceApp, DeviceInfo,
-    DisplayList, EncoderList, ScrcpyOptions, SessionInfo, StartSessionRequest, APP_VERSION,
-    SCRCPY_VERSION,
+    build_scrcpy_command_args, strip_verbatim_prefix, ActionResult, AppConfig, AppInfo, CameraList,
+    DeviceApp, DeviceInfo, DisplayList, EncoderList, ScrcpyOptions, SessionInfo,
+    StartSessionRequest, APP_VERSION, SCRCPY_VERSION,
 };
 use std::fs;
 use std::path::Path;
@@ -160,10 +160,11 @@ pub fn build_scrcpy_args(
     otg_mode: bool,
     override_start_app: Option<String>,
 ) -> Result<Vec<String>, String> {
+    let clean_record_dir = strip_verbatim_prefix(&record_dir);
     let built = build_scrcpy_command_args(
         serial.as_deref(),
         &options,
-        &record_dir,
+        &clean_record_dir,
         None,
         otg_mode,
         override_start_app.as_deref(),
@@ -239,12 +240,12 @@ pub async fn list_device_displays(
 
 #[tauri::command]
 pub fn open_path_in_explorer(path: String) -> Result<ActionResult, String> {
-    let trimmed = path.trim();
+    let trimmed = strip_verbatim_prefix(path.trim());
     if trimmed.is_empty() {
         return Ok(ActionResult::err("Path is empty"));
     }
 
-    let target = Path::new(trimmed);
+    let target = Path::new(&trimmed);
     if !target.exists() {
         // If it looks like a folder path (no extension), create it so users can open empty record/screenshot dirs
         if target.extension().is_none() {

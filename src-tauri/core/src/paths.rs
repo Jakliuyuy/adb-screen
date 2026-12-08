@@ -17,6 +17,40 @@ pub struct StoragePaths {
     pub default_screenshot_dir: PathBuf,
 }
 
+/// Strip Windows verbatim extended-length path prefixes (`\\?\` and `\\?\UNC\`)
+/// that `std::fs::canonicalize` / Tauri's `resource_dir()` produce on Windows and that
+/// cause MinGW/MSVCRT `_wstat64`, `scrcpy.exe`, `adb.exe`, and `explorer.exe` to fail.
+///
+/// - `\\?\UNC\server\share\dir` -> `\\server\share\dir`
+/// - `\\?\D:\adb-投屏\dir` -> `D:\adb-投屏\dir`
+/// - Preserves NT raw device paths such as `\\?\Volume{...}` and `\\?\GLOBALROOT\...`.
+pub fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        if rest.len() >= 4
+            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
+            && (rest.as_bytes()[3] == b'\\' || rest.as_bytes()[3] == b'/')
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        if rest.starts_with("Volume{") || rest.starts_with("GLOBALROOT") {
+            return path.to_string();
+        }
+        return rest.to_string();
+    }
+    path.to_string()
+}
+
+/// Normalize a `Path` by removing any Windows `\\?\` verbatim extended-length prefix.
+pub fn normalize_win_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let stripped = strip_verbatim_prefix(&raw);
+    if stripped.len() == raw.len() {
+        path.to_path_buf()
+    } else {
+        PathBuf::from(stripped)
+    }
+}
+
 /// Build ordered search candidate directories for bundled scrcpy/adb binaries:
 /// 1. `<resource_dir>/scrcpy/` and `<resource_dir>/resources/scrcpy/` (Tauri bundled resources)
 /// 2. `<exe_dir>/resources/scrcpy/` and `<exe_dir>/scrcpy/` (Portable / installed fallback)
@@ -28,14 +62,17 @@ pub fn binary_candidate_dirs(
 ) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(res) = resource_dir {
+        let res = normalize_win_path(res);
         dirs.push(res.join("scrcpy"));
         dirs.push(res.join("resources").join("scrcpy"));
     }
     if let Some(exe) = exe_dir {
+        let exe = normalize_win_path(exe);
         dirs.push(exe.join("resources").join("scrcpy"));
         dirs.push(exe.join("scrcpy"));
     }
     if let Some(dir) = cwd {
+        let dir = normalize_win_path(dir);
         dirs.push(dir.join("scrcpy-win64-v5.0.1"));
         if let Some(parent) = dir.parent() {
             dirs.push(parent.join("scrcpy-win64-v5.0.1"));
@@ -51,11 +88,12 @@ pub fn resolve_binaries_from_candidates(candidates: &[PathBuf]) -> ResolvedBinar
 
     // First pass: prefer directory containing both scrcpy.exe and adb.exe
     for dir in candidates {
-        let scrcpy = dir.join(SCRCPY_NAME);
-        let adb = dir.join(ADB_NAME);
+        let clean_dir = normalize_win_path(dir);
+        let scrcpy = clean_dir.join(SCRCPY_NAME);
+        let adb = clean_dir.join(ADB_NAME);
         if scrcpy.is_file() && adb.is_file() {
             return ResolvedBinaries {
-                scrcpy_dir: dir.clone(),
+                scrcpy_dir: clean_dir,
                 scrcpy_exe: scrcpy,
                 adb_exe: adb,
                 scrcpy_available: true,
@@ -66,13 +104,14 @@ pub fn resolve_binaries_from_candidates(candidates: &[PathBuf]) -> ResolvedBinar
 
     // Second pass: accept partial availability (either scrcpy.exe or adb.exe present)
     for dir in candidates {
-        let scrcpy = dir.join(SCRCPY_NAME);
-        let adb = dir.join(ADB_NAME);
+        let clean_dir = normalize_win_path(dir);
+        let scrcpy = clean_dir.join(SCRCPY_NAME);
+        let adb = clean_dir.join(ADB_NAME);
         let has_scrcpy = scrcpy.is_file();
         let has_adb = adb.is_file();
         if has_scrcpy || has_adb {
             return ResolvedBinaries {
-                scrcpy_dir: dir.clone(),
+                scrcpy_dir: clean_dir,
                 scrcpy_exe: scrcpy,
                 adb_exe: adb,
                 scrcpy_available: has_scrcpy,
@@ -84,7 +123,7 @@ pub fn resolve_binaries_from_candidates(candidates: &[PathBuf]) -> ResolvedBinar
     // Fallback when nothing found yet: point to the first candidate so UI shows expected path
     let fallback_dir = candidates
         .first()
-        .cloned()
+        .map(|p| normalize_win_path(p))
         .unwrap_or_else(|| PathBuf::from("scrcpy"));
     ResolvedBinaries {
         scrcpy_exe: fallback_dir.join(SCRCPY_NAME),
@@ -103,7 +142,8 @@ pub fn resolve_storage_paths(
     video_dir: Option<&Path>,
     picture_dir: Option<&Path>,
 ) -> StoragePaths {
-    if let Some(exe) = exe_dir {
+    let exe_clean = exe_dir.map(normalize_win_path);
+    if let Some(ref exe) = exe_clean {
         if exe.join("portable.flag").is_file() {
             let data_dir = exe.join("data");
             return StoragePaths {
@@ -116,15 +156,15 @@ pub fn resolve_storage_paths(
     }
 
     let config_root = app_config_dir
-        .map(PathBuf::from)
-        .or_else(|| exe_dir.map(|d| d.join("data")))
+        .map(normalize_win_path)
+        .or_else(|| exe_clean.as_ref().map(|d| d.join("data")))
         .unwrap_or_else(|| PathBuf::from("data"));
 
     let default_record_dir = video_dir
-        .map(|d| d.join("ADB Screen"))
+        .map(|d| normalize_win_path(d).join("ADB Screen"))
         .unwrap_or_else(|| config_root.join("recordings"));
     let default_screenshot_dir = picture_dir
-        .map(|d| d.join("ADB Screen"))
+        .map(|d| normalize_win_path(d).join("ADB Screen"))
         .unwrap_or_else(|| config_root.join("screenshots"));
 
     StoragePaths {
@@ -152,17 +192,64 @@ mod tests {
     }
 
     #[test]
-    fn binary_candidates_follow_priority_order() {
-        let res = Path::new("/app/res");
+    fn strips_windows_verbatim_drive_and_chinese_paths() {
+        let verbatim =
+            r"\\?\D:\adb-投屏\ADB-Screen-win64 (1)\ADB-Screen_1.0.0_win64-portable\scrcpy\scrcpy-server";
+        let expected =
+            r"D:\adb-投屏\ADB-Screen-win64 (1)\ADB-Screen_1.0.0_win64-portable\scrcpy\scrcpy-server";
+        assert_eq!(strip_verbatim_prefix(verbatim), expected);
+        assert_eq!(
+            normalize_win_path(Path::new(verbatim)),
+            PathBuf::from(expected)
+        );
+    }
+
+    #[test]
+    fn strips_windows_verbatim_unc_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\UNC\server\share\adb-投屏\scrcpy"),
+            r"\\server\share\adb-投屏\scrcpy"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\unc\192.168.1.5\public\recordings"),
+            r"\\192.168.1.5\public\recordings"
+        );
+        // Normal paths and raw Volume paths remain untouched
+        assert_eq!(
+            strip_verbatim_prefix(r"D:\adb-投屏\scrcpy"),
+            r"D:\adb-投屏\scrcpy"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\Volume{1234-5678}\dir"),
+            r"\\?\Volume{1234-5678}\dir"
+        );
+        assert_eq!(strip_verbatim_prefix("/usr/local/bin"), "/usr/local/bin");
+    }
+
+    #[test]
+    fn binary_candidates_strip_verbatim_prefix_and_follow_priority_order() {
+        let res = Path::new(r"\\?\D:\adb-投屏\ADB-Screen-win64 (1)");
         let exe = Path::new("/app/bin");
         let cwd = Path::new("/repo/src-tauri");
         let candidates = binary_candidate_dirs(Some(res), Some(exe), Some(cwd));
 
-        assert_eq!(candidates[0], PathBuf::from("/app/res/scrcpy"));
-        assert_eq!(candidates[1], PathBuf::from("/app/res/resources/scrcpy"));
+        assert!(!candidates[0].to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(
+            candidates[0],
+            PathBuf::from(r"D:\adb-投屏\ADB-Screen-win64 (1)").join("scrcpy")
+        );
+        assert_eq!(
+            candidates[1],
+            PathBuf::from(r"D:\adb-投屏\ADB-Screen-win64 (1)")
+                .join("resources")
+                .join("scrcpy")
+        );
         assert_eq!(candidates[2], PathBuf::from("/app/bin/resources/scrcpy"));
         assert_eq!(candidates[3], PathBuf::from("/app/bin/scrcpy"));
-        assert_eq!(candidates[4], PathBuf::from("/repo/src-tauri/scrcpy-win64-v5.0.1"));
+        assert_eq!(
+            candidates[4],
+            PathBuf::from("/repo/src-tauri/scrcpy-win64-v5.0.1")
+        );
         assert_eq!(candidates[5], PathBuf::from("/repo/scrcpy-win64-v5.0.1"));
     }
 
@@ -190,25 +277,22 @@ mod tests {
     }
 
     #[test]
-    fn installed_mode_used_without_portable_flag() {
+    fn installed_mode_used_without_portable_flag_and_strips_verbatim() {
         let tmp = make_temp_dir("installed");
         let paths = resolve_storage_paths(
             Some(&tmp),
-            Some(Path::new("/appdata/ADB Screen")),
-            Some(Path::new("/videos")),
-            Some(Path::new("/pictures")),
+            Some(Path::new(r"\\?\C:\Users\demo\AppData\Roaming\com.adbscreen.app")),
+            Some(Path::new(r"\\?\C:\Users\demo\Videos")),
+            Some(Path::new(r"\\?\UNC\nas\share\Pictures")),
         );
 
         assert!(!paths.is_portable);
-        assert_eq!(
-            paths.config_path,
-            PathBuf::from("/appdata/ADB Screen/config.json")
-        );
-        assert_eq!(paths.default_record_dir, PathBuf::from("/videos/ADB Screen"));
-        assert_eq!(
-            paths.default_screenshot_dir,
-            PathBuf::from("/pictures/ADB Screen")
-        );
+        assert!(!paths.config_path.to_string_lossy().starts_with(r"\\?\"));
+        assert!(!paths.default_record_dir.to_string_lossy().starts_with(r"\\?\"));
+        assert!(paths
+            .default_screenshot_dir
+            .to_string_lossy()
+            .starts_with(r"\\nas\share\Pictures"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -207,7 +207,7 @@ export const api = {
   async getAppInfo(): Promise<AppInfo> {
     if (!isTauriRuntime()) {
       return {
-        appVersion: '1.0.0',
+        appVersion: '1.0.1',
         scrcpyVersion: '5.0.1',
         isPortable: true,
         configPath: 'D:\\Tools\\ADB-Screen\\data\\config.json',
