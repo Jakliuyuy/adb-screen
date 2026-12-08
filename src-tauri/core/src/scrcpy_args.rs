@@ -651,10 +651,11 @@ mod tests {
         assert!(built.args.contains(&"--keep-active".to_string()));
         assert!(built.args.contains(&"--no-window-aspect-ratio-lock".to_string()));
         assert!(built.args.contains(&"--record-format=mkv".to_string()));
-        assert_eq!(
-            built.record_file.as_deref(),
-            Some("/tmp/recordings/scrcpy_Pixel_9_Pro_20261208_103000.mkv")
-        );
+        let expected_record = PathBuf::from("/tmp/recordings")
+            .join("scrcpy_Pixel_9_Pro_20261208_103000.mkv")
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(built.record_file.as_deref(), Some(expected_record.as_str()));
         assert!(built.args.contains(&"--window-x=100".to_string()));
         assert!(built.args.contains(&"--window-title=My Phone".to_string()));
         assert!(built.args.contains(&r"--v4l2-sink=C:\Users\demo".to_string()));
